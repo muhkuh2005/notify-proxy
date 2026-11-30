@@ -8,6 +8,6 @@
 
 ## Checklist
 
-- [ ] Tests added/updated and `pytest` passes locally
+- [ ] Tests added/updated; `make lint` and `make test` pass locally
 - [ ] No secrets, real hostnames, or `.env` files committed
 - [ ] Commit messages follow Conventional Commits

@@ -4,27 +4,39 @@ Thanks for your interest in improving notify-proxy!
 
 ## Development setup
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-
-# the app refuses to start without a password
-ADMIN_PASSWORD=dev uvicorn app.main:app --reload
-```
-
-## Running tests
+Requirements: Python 3.12 or newer (CI tests 3.12 and 3.14), `make`. No
+other services: the app uses a local SQLite file.
 
 ```bash
-pytest -q
+make install   # python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+make dev       # uvicorn with --reload on http://127.0.0.1:8000
 ```
 
-CI runs the same suite on every pull request (Python 3.12).
+`make dev` sets two local defaults unless you export your own values:
+
+- `ADMIN_PASSWORD=dev` — log in to `/admin` as `admin` / `dev`.
+- `DATABASE_URL=sqlite:///./notify-proxy.db` — a SQLite file in the repo root
+  (ignored by git). The production default `/data/notify-proxy.db` only exists
+  inside the Docker volume.
+
+Run `make help` for all targets. Without `make`, the commands are in the
+[`Makefile`](Makefile).
+
+## Checks
+
+```bash
+make lint   # ruff check (pyflakes rules)
+make test   # pytest with the 72 % coverage gate
+```
+
+CI runs exactly these two targets on every pull request. Nothing runs on
+commit; run both before you push.
 
 ## Pull requests
 
 - Keep changes focused; one logical change per PR.
 - Add or update tests for behavior changes.
-- Make sure `pytest` passes locally before pushing.
+- Make sure `make lint` and `make test` pass locally before pushing.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
   messages (e.g. `fix(webhook): ...`, `feat(admin): ...`).
 
