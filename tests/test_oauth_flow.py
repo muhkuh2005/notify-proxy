@@ -7,11 +7,9 @@ route coroutines directly with a fake request object whose ``.session`` is a
 plain dict, drive ``asyncio.run`` for the async routes, and monkeypatch
 ``auth.oauth.create_client`` to return a fake OAuth client.
 
-Run isolated with a unique db::
+Run on its own (conftest gives every session a unique temp database)::
 
-    DATABASE_URL=sqlite:////tmp/np_oauth_flow.db RATELIMIT_ENABLED=false \\
-        ADMIN_PASSWORD=test-password /tmp/np_venv/bin/python -m pytest \\
-        tests/test_oauth_flow.py -q
+    .venv/bin/python -m pytest tests/test_oauth_flow.py -q
 """
 import asyncio
 import types
