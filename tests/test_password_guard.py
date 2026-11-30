@@ -7,7 +7,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _import_app_with(password_env: dict) -> subprocess.CompletedProcess:
-    env = {**os.environ, "DATABASE_URL": "sqlite:////tmp/notify_proxy_guard.db"}
+    # conftest points DATABASE_URL at a per-session temp directory.
+    env = dict(os.environ)
     env.update(password_env)
     return subprocess.run(
         [sys.executable, "-c", "import app.main"],
