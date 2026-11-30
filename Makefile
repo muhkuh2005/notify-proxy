@@ -2,8 +2,13 @@
 # so whatever passes here passes there.
 
 # Use the project venv when it exists, otherwise the active interpreter
-# (CI installs into the runner's Python directly).
-PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+# (CI installs into the runner's Python directly). `:=` instead of `?=`: a
+# PYTHON variable in the shell environment (set by some toolchains) must not
+# bypass the venv. `make test PYTHON=...` on the command line still works.
+PYTHON := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+
+# Interpreter that creates .venv, e.g. `make install VENV_PYTHON=python3.12`.
+VENV_PYTHON ?= python3
 
 PORT ?= 8000
 
@@ -13,7 +18,8 @@ help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-9s %s\n", $$1, $$2}'
 
 install: ## Create .venv and install runtime + dev dependencies
-	python3 -m venv .venv
+	@$(VENV_PYTHON) -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else "Python 3.12+ required, $(VENV_PYTHON) is " + sys.version.split()[0] + ". Run: make install VENV_PYTHON=python3.12")'
+	$(VENV_PYTHON) -m venv .venv
 	.venv/bin/pip install -r requirements-dev.txt
 
 # Local defaults (admin password "dev", SQLite file in the repo root) apply
