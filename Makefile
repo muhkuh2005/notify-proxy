@@ -7,7 +7,7 @@ PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
 PORT ?= 8000
 
-.PHONY: help install dev test lint lint-fix
+.PHONY: help install dev test lint lint-fix build
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-9s %s\n", $$1, $$2}'
@@ -31,3 +31,6 @@ lint: ## Lint with ruff (same rules as CI)
 
 lint-fix: ## Apply ruff's safe autofixes
 	$(PYTHON) -m ruff check --fix .
+
+build: ## Build the Docker image as notify-proxy:local
+	docker build -t notify-proxy:local .

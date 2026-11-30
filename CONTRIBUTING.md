@@ -4,8 +4,10 @@ Thanks for your interest in improving notify-proxy!
 
 ## Development setup
 
-Requirements: Python 3.12 or newer (CI tests 3.12 and 3.14), `make`. No
-other services: the app uses a local SQLite file.
+Requirements: Python 3.12 or newer (CI tests 3.12 and 3.14), `make`. On
+Debian/Ubuntu also `python3-venv` (`sudo apt install python3-venv`). No other
+services: the app uses a local SQLite file. Docker is only needed for
+`make build`.
 
 ```bash
 make install   # python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
