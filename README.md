@@ -15,13 +15,18 @@ Point Coolify's notification webhook at one URL, then fan events out to whicheve
 
 ## Quick start
 
+Requires Docker. Build the image and run it locally:
+
 ```bash
 cp .env.example .env
 # edit .env — ADMIN_PASSWORD is REQUIRED (the app refuses to start without it)
-docker compose up -d
+docker build -t notify-proxy:local .     # or: make build
+docker run --rm --env-file .env -p 8000:8000 -v notify-proxy-data:/data notify-proxy:local
 ```
 
-The admin UI is served on port `8000` (put it behind your own reverse proxy / TLS). Data is persisted in the `/data` volume (SQLite).
+Open <http://localhost:8000/admin> and log in as `ADMIN_USER` / `ADMIN_PASSWORD`. Data is persisted in the `/data` volume (SQLite). In production, put the admin UI behind your own reverse proxy / TLS.
+
+`docker-compose.yaml` is the production deployment for Coolify: it pulls a prebuilt image (`NOTIFY_PROXY_IMAGE`), joins the external `coolify` network and publishes no host port. It does not work on a plain Docker host without changes.
 
 > The app **refuses to boot** if `ADMIN_PASSWORD` is unset or still `changeme`. Set a strong one.
 
@@ -36,6 +41,9 @@ All configuration is via environment variables:
 | `DATABASE_URL` | no | `sqlite:////data/notify-proxy.db` | SQLAlchemy database URL |
 | `TOKEN_ENCRYPTION_KEY` | no | — | Fernet key; encrypts secret columns (tokens, webhook URLs, SMTP pw) at rest |
 | `RATELIMIT_ENABLED` | no | `true` | In-memory per-IP rate limiting on login + webhooks |
+| `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and IP on `/login` and `/auth/*` |
+| `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and IP on `/webhook/*` |
+| `NOTIFY_RETRY_ATTEMPTS` | no | `3` | Send attempts per notification (exponential backoff) |
 | `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` |
 | `COOLIFY_BASE_URL` | no | — | Coolify instance URL, enables "Sync from Coolify" |
 | `COOLIFY_TOKEN` | no | — | Coolify API token (for sync) |
@@ -78,7 +86,7 @@ Two modes, selected automatically:
 | `GET` | `/health` | Health check (`{"status":"ok"}`) |
 | `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
 | `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
-| `GET` | `/admin` | Admin UI (HTTP Basic Auth) |
+| `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth login when enabled) |
 
 ### Wiring up Coolify
 
@@ -96,15 +104,19 @@ FastAPI · SQLAlchemy 2 · SQLite · Jinja2 · httpx. Runs as a single container
 
 ## Development
 
+Requires Python 3.12+ and `make`. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
 ```bash
-pip install -r requirements.txt
-ADMIN_PASSWORD=dev uvicorn app.main:app --reload
+make install   # creates .venv, installs runtime + dev dependencies
+make dev       # http://127.0.0.1:8000/admin — user "admin", password "dev"
+make test      # tests + coverage gate, as in CI
+make lint      # ruff, as in CI
 ```
 
 ## Security notes
 
 - **Set `COOLIFY_INCOMING_TOKEN`.** The `/webhook/coolify/{token}` endpoint is only enabled when this token is configured; requests must include it. Leave it unset and the endpoint stays disabled (returns 404).
-- **Bot tokens are stored unencrypted** in the SQLite database. Protect the `/data` volume and keep the database off shared storage.
+- **Set `TOKEN_ENCRYPTION_KEY`.** Without it, bot tokens, webhook URLs and SMTP passwords are stored as plaintext in the SQLite database. Either way, protect the `/data` volume and keep the database off shared storage.
 - **Put the admin UI behind TLS** (reverse proxy). HTTP Basic Auth sends credentials in every request.
 
 ## License

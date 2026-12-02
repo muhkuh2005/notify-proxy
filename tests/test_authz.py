@@ -187,7 +187,7 @@ def test_cannot_block_last_admin(acting_admin, db):
     client = TestClient(app)
     assert client.post(f"/admin/users/{acting_admin.id}/block").status_code == 400
     # second admin -> now allowed
-    other_admin = _mk_user(db, role="admin", sub="a2")
+    _mk_user(db, role="admin", sub="a2")
     r = client.post(f"/admin/users/{acting_admin.id}/block", follow_redirects=False)
     assert r.status_code == 303
 

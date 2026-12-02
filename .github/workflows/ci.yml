@@ -28,5 +28,7 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: make lint PYTHON=python
       - name: Run tests
-        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=72
+        run: make test PYTHON=python

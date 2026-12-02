@@ -84,14 +84,13 @@ def test_admin_email_bootstrap_requires_verified_email(monkeypatch):
         db.close()
 
 
-def test_oauth_mode_wiring():
+def test_oauth_mode_wiring(tmp_path):
     """With OAuth enabled: /login renders and /admin redirects unauthenticated users."""
     script = (
         "import os;"
         "os.environ['OAUTH_ENABLED_PROVIDERS']='github';"
         "os.environ['GITHUB_CLIENT_ID']='cid';os.environ['GITHUB_CLIENT_SECRET']='sec';"
         "os.environ['SESSION_SECRET']='x'*48;"
-        "os.environ['DATABASE_URL']='sqlite:////tmp/np_oauth_wiring.db';"
         "os.environ.pop('ADMIN_PASSWORD', None);"
         "from fastapi.testclient import TestClient;"
         "from app.main import app;"
@@ -102,7 +101,8 @@ def test_oauth_mode_wiring():
         "assert r.headers['location']=='/login', r.headers.get('location');"
         "print('OAUTH_OK')"
     )
+    env = {**os.environ, "DATABASE_URL": f"sqlite:///{(tmp_path / 'oauth_wiring.db').as_posix()}"}
     result = subprocess.run(
-        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True
+        [sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True
     )
     assert "OAUTH_OK" in result.stdout, result.stderr
