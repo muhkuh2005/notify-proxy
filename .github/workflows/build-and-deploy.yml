@@ -16,6 +16,9 @@ env:
   REGISTRY_URL: ${{ secrets.REGISTRY_URL }}
   REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
   REGISTRY_PASS: ${{ secrets.REGISTRY_PASS }}
+  # Public mirror of the same image, with signed provenance and SBOM
+  # attestations. github.repository is already lowercase for this repo.
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
   build:
@@ -24,6 +27,12 @@ jobs:
     if: github.repository == 'muhkuh2005/notify-proxy'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # Sigstore signing certificate for the attestations
+      attestations: write # store the attestations
+      artifact-metadata: write # storage record linking attestation and registry
     steps:
       - name: Resolve commit SHA
         id: sha
@@ -45,12 +54,22 @@ jobs:
             -u "${{ env.REGISTRY_USER }}" \
             --password-stdin "${{ env.REGISTRY_URL }}"
 
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GHCR_TOKEN}" | docker login \
+            -u "${{ github.actor }}" \
+            --password-stdin ghcr.io
+
       - name: Build & Push
+        id: build
         run: |
           set -euo pipefail
           SHA="${{ steps.sha.outputs.sha }}"
           IMAGE_REPO="${{ env.REGISTRY_URL }}/notify-proxy"
           CACHE_DIR=/var/cache/buildkit/notify-proxy
+          METADATA_FILE="${RUNNER_TEMP}/build-metadata.json"
           mkdir -p "${CACHE_DIR}"
 
           docker buildx build \
@@ -58,8 +77,12 @@ jobs:
             --cache-from "type=local,src=${CACHE_DIR}" \
             --cache-to "type=local,dest=${CACHE_DIR},mode=max" \
             --build-arg "SOURCE_COMMIT=${SHA}" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --metadata-file "${METADATA_FILE}" \
             -t "${IMAGE_REPO}:${SHA}" \
             -t "${IMAGE_REPO}:main" \
+            -t "${{ env.GHCR_IMAGE }}:${SHA}" \
+            -t "${{ env.GHCR_IMAGE }}:main" \
             -f Dockerfile \
             . \
             --push \
@@ -68,9 +91,48 @@ jobs:
           echo "Pushed ${IMAGE_REPO}:${SHA}"
           echo "Pushed ${IMAGE_REPO}:main"
 
+          # Both registries hold the same manifest, so one digest identifies
+          # the image everywhere. sed instead of jq: the runner may lack jq.
+          DIGEST=$(sed -n 's/.*"containerimage\.digest": *"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' "${METADATA_FILE}")
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::No image digest in ${METADATA_FILE}"
+            cat "${METADATA_FILE}"
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${{ env.GHCR_IMAGE }}@${DIGEST}"
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.GHCR_IMAGE }}@${{ steps.build.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: cyclonedx-json
+          output-file: ${{ runner.temp }}/sbom.cdx.json
+          upload-artifact: true
+          upload-release-assets: false
+
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.GHCR_IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest SBOM
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.GHCR_IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom.cdx.json
+          push-to-registry: true
+
       - name: Logout
         if: always()
-        run: docker logout "${{ env.REGISTRY_URL }}" || true
+        run: |
+          docker logout "${{ env.REGISTRY_URL }}" || true
+          docker logout ghcr.io || true
 
   deploy:
     name: Deploy notify-proxy

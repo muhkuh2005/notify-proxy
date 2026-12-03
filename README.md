@@ -26,6 +26,18 @@ docker run --rm --env-file .env -p 127.0.0.1:8000:8000 -v notify-proxy-data:/dat
 
 Open <http://localhost:8000/admin> and log in as `ADMIN_USER` / `ADMIN_PASSWORD`. Data is persisted in the `/data` volume (SQLite). In production, put the admin UI behind your own reverse proxy / TLS.
 
+### Prebuilt image
+
+Every push to `main` publishes the image to the GitHub Container Registry as `ghcr.io/muhkuh2005/notify-proxy:main` and `ghcr.io/muhkuh2005/notify-proxy:<commit-sha>` (linux/amd64). Each image carries two signed attestations: SLSA build provenance and a CycloneDX SBOM. Verify both with the GitHub CLI before you run an image:
+
+```bash
+gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:main --repo muhkuh2005/notify-proxy
+gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:main --repo muhkuh2005/notify-proxy \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+The SBOM is also attached to each workflow run as an artifact.
+
 `docker-compose.yaml` is the production deployment for Coolify: it pulls a prebuilt image (`NOTIFY_PROXY_IMAGE`), joins the external `coolify` network and publishes no host port. It does not work on a plain Docker host without changes.
 
 > The app **refuses to boot** if `ADMIN_PASSWORD` is unset or still `changeme`. Set a strong one.
