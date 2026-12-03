@@ -10,11 +10,14 @@
   {% endif %}
   <p class="hint">Sign in to access the notify-proxy admin.</p>
   <div style="display:flex;flex-direction:column;gap:10px;margin-top:20px">
-    {% for p in providers %}
-    <a href="/auth/{{ p }}/login" class="btn">Continue with {{ p|capitalize }}</a>
+    {% for name, label in providers %}
+    <a href="/auth/{{ name }}/login" class="btn">Continue with {{ label }}</a>
     {% else %}
-    <p class="empty">No login providers configured.</p>
+    {% if not proxy_auth %}<p class="empty">No login providers configured.</p>{% endif %}
     {% endfor %}
+    {% if proxy_auth %}
+    <p class="hint">This instance uses single sign-on through your identity proxy. Open <a href="/admin">the admin UI</a> to sign in there.</p>
+    {% endif %}
   </div>
 </div>
 {% endblock %}

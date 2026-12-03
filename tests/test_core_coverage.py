@@ -6,11 +6,7 @@ them in this process would replace the shared ``app`` object other test files
 attach ``dependency_overrides`` to, so every import-time scenario runs in a
 child interpreter with its own SQLite file.
 
-Child processes are not measured by pytest-cov on their own. When coverage is
-active in this process, ``_run_child`` points the child at a generated rcfile
-via ``COVERAGE_PROCESS_START`` (honoured by coverage's ``a1_coverage.pth``); the
-child writes a parallel data file next to ours and pytest-cov combines it at the
-end of the run. Without ``--cov`` nothing extra is written.
+``_run_child`` records the child's coverage via ``tests/child_coverage.py``.
 """
 import os
 import sqlite3
@@ -18,7 +14,6 @@ import subprocess
 import sys
 import textwrap
 
-import coverage
 import pytest
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -27,6 +22,7 @@ from starlette.routing import Route
 
 from app import ratelimit
 from app.models import FilterMode
+from tests.child_coverage import coverage_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -37,26 +33,10 @@ _OAUTH_VARS = (
 )
 
 
-def _coverage_env(tmp_path) -> dict:
-    """Env that makes a child interpreter record coverage into our data set."""
-    current = coverage.Coverage.current()
-    if current is None:
-        return {}
-    rcfile = tmp_path / "child-coverage.rc"
-    rcfile.write_text(textwrap.dedent(f"""\
-        [run]
-        source = app
-        branch = {current.config.branch}
-        parallel = true
-        data_file = {os.path.abspath(current.config.data_file)}
-    """))
-    return {"COVERAGE_PROCESS_START": str(rcfile)}
-
-
 def _run_child(tmp_path, script: str, **env_overrides) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in _OAUTH_VARS}
     env["DATABASE_URL"] = f"sqlite:///{(tmp_path / 'child.db').as_posix()}"
-    env.update(_coverage_env(tmp_path))
+    env.update(coverage_env(tmp_path))
     env.update(env_overrides)
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(script)],

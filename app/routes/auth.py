@@ -1,4 +1,4 @@
-"""OAuth login, logout, the pending-approval page, and user management."""
+"""OAuth/OIDC login, logout, the pending-approval page, and user management."""
 import logging
 import os
 
@@ -31,10 +31,11 @@ def _primary_email(emails: list[dict]) -> tuple[str | None, bool]:
 
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    if not auth.oauth_enabled():
+    if not auth.login_enabled():
         return RedirectResponse(url="/admin", status_code=303)
+    providers = [(p, auth.provider_label(p)) for p in auth.available_providers()]
     return templates.TemplateResponse(
-        request, "login.html", {"providers": auth.available_providers()}
+        request, "login.html", {"providers": providers, "proxy_auth": auth.proxy_auth_enabled()}
     )
 
 
@@ -42,6 +43,9 @@ def login_page(request: Request):
 def logout(request: Request):
     if auth.oauth_enabled():
         request.session.clear()
+    if auth.proxy_auth_enabled() and auth.PROXY_LOGOUT_URL:
+        # The proxy holds the real login; only it can end that session.
+        return RedirectResponse(url=auth.PROXY_LOGOUT_URL, status_code=303)
     return RedirectResponse(url="/login", status_code=303)
 
 
@@ -59,6 +63,17 @@ async def oauth_login(provider: str, request: Request):
     client = auth.oauth.create_client(provider)
     if client is None:
         raise HTTPException(status_code=404, detail="unknown provider")
+    cfg = auth.PROVIDERS.get(provider)
+    if cfg is not None and cfg.check_issuer:
+        # v5.0.0-10.5.3: reject metadata that claims another issuer.
+        try:
+            issuer = (await client.load_server_metadata()).get("issuer")
+        except Exception as exc:
+            logger.warning("oauth metadata failed for %s: %s", provider, exc)
+            return RedirectResponse(url="/login?error=auth", status_code=303)
+        if not auth.issuer_matches(issuer, cfg.discovery_url):
+            logger.warning("oauth issuer mismatch for %s: %r", provider, issuer)
+            return RedirectResponse(url="/login?error=auth", status_code=303)
     redirect_uri = f"{auth.BASE_URL}/auth/{provider}/callback" if auth.BASE_URL else request.url_for(
         "oauth_callback", provider=provider
     )
@@ -92,14 +107,31 @@ async def oauth_callback(provider: str, request: Request, db: Session = Depends(
             if not email:
                 emails = (await client.get("user/emails", token=token)).json()
                 email, email_verified = _primary_email(emails if isinstance(emails, list) else [])
-        elif provider == "microsoft":
+        else:
+            # Every other provider is OpenID Connect: Authlib has already checked
+            # the ID token signature, issuer, audience and nonce.
             userinfo = token.get("userinfo") or await client.userinfo(token=token)
             sub = userinfo.get("sub")
-            name = userinfo.get("name")
-            # Only trust `email` when the provider asserts it is verified; never
-            # use `preferred_username` for the (privileged) admin-email decision.
-            email = userinfo.get("email") or userinfo.get("preferred_username")
-            email_verified = userinfo.get("email_verified") is True and bool(userinfo.get("email"))
+            if sub and not userinfo.get("email") and "userinfo" in token:
+                # Some IdPs (e.g. GitLab) put the email only on the userinfo endpoint.
+                try:
+                    extra = await client.userinfo(token=token)
+                except Exception as exc:  # optional: keep the ID token claims
+                    logger.warning("oauth userinfo endpoint failed for %s: %s", provider, exc)
+                    extra = {}
+                if str(extra.get("sub")) == str(sub):  # OIDC Core 5.3.2
+                    userinfo = {**extra, **userinfo}
+            name = userinfo.get("name") or userinfo.get("nickname") or userinfo.get("preferred_username")
+            claimed_email = userinfo.get("email")
+            # Only trust `email` when the provider asserts it is verified (or the
+            # operator opted in); never use `preferred_username` for the
+            # (privileged) admin-email decision.
+            email_verified = bool(claimed_email) and (
+                userinfo.get("email_verified") is True or auth.provider_trusts_email(provider)
+            )
+            email = claimed_email
+            if provider == "microsoft" and not email:
+                email = userinfo.get("preferred_username")
     except Exception as exc:
         logger.warning("oauth userinfo failed for %s: %s", provider, exc)
 

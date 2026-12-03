@@ -11,7 +11,7 @@ Point Coolify's notification webhook at one URL, then fan events out to whicheve
 - **Multiple notifiers** — Telegram, ntfy, Mattermost (REST API v4; DMs/channels), Slack & Discord (incoming webhooks), and Email (SMTP); credentials are stored once per *bot* and reused across destinations.
 - **Filtering** — `all`, `errors_only`, or `off`, configurable per project and overridable per destination.
 - **Telegram chat-ID verification** — resolve `@usernames` to chat IDs and verify private chats via a dedicated verification bot.
-- **Admin UI** — HTTP Basic Auth, or **OAuth login** (GitHub / Microsoft365) with admin approval and per-resource ownership; sync projects directly from the Coolify API.
+- **Admin UI** — HTTP Basic Auth, or **OAuth/OIDC login** (GitHub, Microsoft365, Google, GitLab incl. self-hosted, any OIDC provider such as Authentik) or login via an authenticating reverse proxy (Authentik outpost) with admin approval and per-resource ownership; sync projects directly from the Coolify API.
 
 ## Quick start
 
@@ -62,21 +62,36 @@ All configuration is via environment variables:
 | `COOLIFY_INCOMING_TOKEN` | no | — | Shared token Coolify must include in the webhook URL |
 | `VERIFICATION_BOT_TOKEN` | no | — | Telegram bot used for chat-ID verification (also settable in the Settings UI) |
 | `NOTIFY_PROXY_IMAGE` | no | `ghcr.io/your-org/notify-proxy:main` | Image reference used by `docker-compose.yaml` |
-| `OAUTH_ENABLED_PROVIDERS` | no | — | Comma list of `github,microsoft`. When set, OAuth replaces Basic Auth |
+| `OAUTH_ENABLED_PROVIDERS` | no | — | Comma list of `github`, `microsoft`, `google`, `gitlab` and names of generic OIDC providers. When set, OAuth replaces Basic Auth |
 | `SESSION_SECRET` | with OAuth | — | Long random string signing the session cookie (required in OAuth mode) |
 | `BASE_URL` | with OAuth | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback` |
 | `OAUTH_ADMIN_EMAILS` | no | — | Emails auto-promoted to admin; if empty, the **first** login becomes admin |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | for GitHub | — | GitHub OAuth app credentials |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | for MS | — | Entra/Azure AD app credentials |
 | `MICROSOFT_TENANT` | no | `common` | Tenant id, or `common` / `organizations` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | for Google | — | Google OAuth client credentials |
+| `GITLAB_CLIENT_ID` / `GITLAB_CLIENT_SECRET` | for GitLab | — | GitLab application credentials (scopes `openid email profile`) |
+| `GITLAB_BASE_URL` | no | `https://gitlab.com` | Root URL of a self-hosted GitLab (a sub-path such as `/gitlab` is allowed) |
+| `OIDC_<NAME>_DISCOVERY_URL` | for generic OIDC | — | Discovery URL of provider `<name>` (`…/.well-known/openid-configuration`) |
+| `OIDC_<NAME>_CLIENT_ID` / `OIDC_<NAME>_CLIENT_SECRET` | for generic OIDC | — | Client credentials of provider `<name>` |
+| `OIDC_<NAME>_LABEL` | no | name | Button text on the login page |
+| `OIDC_<NAME>_SCOPE` | no | `openid email profile` | Requested scopes |
+| `OIDC_<NAME>_TRUST_EMAIL` | no | `false` | Treat the `email` claim as verified even without `email_verified: true` |
+| `PROXY_AUTH_ENABLED` | no | `false` | Log users in from the headers of an authenticating reverse proxy |
+| `PROXY_AUTH_TRUSTED_PROXIES` | with proxy login | — | Comma list of proxy addresses/networks; headers from anyone else are ignored |
+| `PROXY_AUTH_UID_HEADER` | no | `X-authentik-uid` | Header with the stable user id |
+| `PROXY_AUTH_EMAIL_HEADER` | no | `X-authentik-email` | Header with the email |
+| `PROXY_AUTH_NAME_HEADER` | no | `X-authentik-name` | Header with the display name |
+| `PROXY_AUTH_TRUST_EMAIL` | no | `false` | Treat the header email as verified (for `OAUTH_ADMIN_EMAILS`) |
+| `PROXY_AUTH_LOGOUT_URL` | no | — | Where `/logout` sends the user, e.g. `/outpost.goauthentik.io/sign_out` |
 
 ## Authentication
 
-Two modes, selected automatically:
+Selected automatically:
 
 - **Basic Auth** (default): single admin via `ADMIN_USER` / `ADMIN_PASSWORD`.
-- **OAuth** (when `OAUTH_ENABLED_PROVIDERS` is set): users sign in with GitHub or
-  Microsoft365. **A successful login does not grant access** — new users land in a
+- **OAuth/OIDC** (when `OAUTH_ENABLED_PROVIDERS` is set): users sign in with GitHub,
+  Microsoft365, Google, GitLab or a generic OIDC provider. **A successful login does not grant access** — new users land in a
   *pending* state until an admin approves them. Admins can approve/block/promote
   users under **Users**.
 
@@ -91,6 +106,86 @@ Two modes, selected automatically:
 
   Register the OAuth app's redirect URI as `{BASE_URL}/auth/<provider>/callback`.
 
+  The admin-email bootstrap only counts emails the provider marks as verified
+  (`email_verified: true`). If your IdP does not send that claim, either set
+  `OIDC_<NAME>_TRUST_EMAIL=true` for that provider or leave `OAUTH_ADMIN_EMAILS`
+  empty and log in first.
+
+- **Proxy login** (when `PROXY_AUTH_ENABLED=true`): an authenticating reverse proxy
+  logs the user in and passes identity headers. Users go through the same
+  *pending* / approval flow (stored with provider `proxy`). Combines with OAuth.
+
+### GitLab (self-hosted)
+
+Create an application under **Admin → Applications** (or a group/user application)
+with redirect URI `{BASE_URL}/auth/gitlab/callback`, the scopes `openid email profile`
+and *Confidential* on. Then set:
+
+```
+OAUTH_ENABLED_PROVIDERS=gitlab
+GITLAB_BASE_URL=https://git.example.com
+GITLAB_CLIENT_ID=…
+GITLAB_CLIENT_SECRET=…
+```
+
+### Generic OIDC (e.g. Authentik, Keycloak)
+
+Pick a provider name, list it in `OAUTH_ENABLED_PROVIDERS` and set `OIDC_<NAME>_*`.
+For Authentik create an *OAuth2/OpenID Provider* (confidential client, redirect URI
+`{BASE_URL}/auth/authentik/callback`) and an application for it:
+
+```
+OAUTH_ENABLED_PROVIDERS=authentik
+OIDC_AUTHENTIK_DISCOVERY_URL=https://auth.example.com/application/o/<app-slug>/.well-known/openid-configuration
+OIDC_AUTHENTIK_CLIENT_ID=…
+OIDC_AUTHENTIK_CLIENT_SECRET=…
+OIDC_AUTHENTIK_LABEL=Company SSO
+```
+
+The app uses PKCE (S256) and refuses to log in if the provider's `issuer` does not
+belong to the discovery URL. In Authentik keep the provider's *Issuer mode* at
+"Each provider has a different issuer" (the default); the shared-issuer mode fails
+this check.
+
+### Authentik as an authenticating proxy (forward auth)
+
+Here Authentik authenticates every request before it reaches notify-proxy, either
+as a *Proxy Provider* outpost in front of the app or via Traefik `forwardAuth`.
+notify-proxy reads `X-authentik-uid`, `X-authentik-email` and `X-authentik-name`.
+
+```
+PROXY_AUTH_ENABLED=true
+PROXY_AUTH_TRUSTED_PROXIES=10.0.1.5    # exactly the proxy's address as the app sees it
+PROXY_AUTH_LOGOUT_URL=/outpost.goauthentik.io/sign_out
+```
+
+Security requirements (operator responsibility):
+
+- **Anyone who can reach the app directly can send these headers.** Only the
+  addresses in `PROXY_AUTH_TRUSTED_PROXIES` are believed, so list exactly the
+  proxy (Traefik or the outpost), not a whole Docker range, and do not publish
+  the app port elsewhere.
+- IP trust is weak on shared Docker networks. The bundled `docker-compose.yaml`
+  joins the external `coolify` network, so every container on that network can
+  reach the app. Trust a range there only if you trust all of those containers,
+  and give the proxy a fixed address.
+- The proxy must overwrite or strip client-supplied `X-authentik-*` headers on
+  every route that reaches the app. Check this for your setup (for Traefik:
+  `authResponseHeaders` of the `forwardAuth` middleware). On a route excluded
+  from forward auth, client headers reach the app unchanged from a trusted
+  address. Exclude only `/webhook/*` and `/health`: they do not read the headers.
+- uvicorn rewrites the client address from `X-Forwarded-For` only for peers in
+  `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Leave it at the default, otherwise
+  the app no longer sees the proxy address and proxy login fails.
+- Coolify cannot log in, so `/webhook/*` and `/health` must bypass forward auth.
+- Authentik users can change their own email, so the header email is unverified
+  unless you set `PROXY_AUTH_TRUST_EMAIL=true`.
+- State-changing requests (POST) with a cross-site `Sec-Fetch-Site` or a foreign
+  `Origin` are rejected with 403, because the proxy's login cookie is sent with
+  every request.
+
+Proxy-only mode needs neither `SESSION_SECRET` nor `ADMIN_PASSWORD`.
+
 ## Endpoints
 
 | Method | Path | Description |
@@ -98,7 +193,7 @@ Two modes, selected automatically:
 | `GET` | `/health` | Health check (`{"status":"ok"}`) |
 | `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
 | `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
-| `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth login when enabled) |
+| `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth/proxy login when enabled) |
 
 ### Wiring up Coolify
 
