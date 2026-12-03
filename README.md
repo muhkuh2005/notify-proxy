@@ -40,6 +40,10 @@ The SBOM is also attached to each workflow run as an artifact.
 
 `docker-compose.yaml` is the production deployment for Coolify: it pulls a prebuilt image (`NOTIFY_PROXY_IMAGE`), joins the external `coolify` network and publishes no host port. It does not work on a plain Docker host without changes.
 
+The container runs hardened: as the unprivileged user `10001:10001`, with a read-only root filesystem (only `/data` and a `/tmp` tmpfs are writable), all capabilities dropped, `no-new-privileges` and a 256 MiB memory limit. uvicorn runs without an access log, because it would record the webhook token from the URL path.
+
+> **Upgrading an existing deployment:** images before this change ran as root, so the files in the `data` volume belong to root. Hand them to the new user once before the first start, e.g. `docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data`.
+
 > The app **refuses to boot** if `ADMIN_PASSWORD` is unset or still `changeme`. Set a strong one.
 
 ## Configuration
@@ -56,7 +60,7 @@ All configuration is via environment variables:
 | `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and IP on `/login` and `/auth/*` |
 | `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and IP on `/webhook/*` |
 | `NOTIFY_RETRY_ATTEMPTS` | no | `3` | Send attempts per notification (exponential backoff) |
-| `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` |
+| `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING`. `docker-compose.yaml` pins `INFO`: at `DEBUG` the app logs whole payloads |
 | `COOLIFY_BASE_URL` | no | — | Coolify instance URL, enables "Sync from Coolify" |
 | `COOLIFY_TOKEN` | no | — | Coolify API token (for sync) |
 | `COOLIFY_INCOMING_TOKEN` | no | — | Shared token Coolify must include in the webhook URL |
