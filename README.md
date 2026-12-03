@@ -21,7 +21,7 @@ Requires Docker. Build the image and run it locally:
 cp .env.example .env
 # edit .env — ADMIN_PASSWORD is REQUIRED (the app refuses to start without it)
 docker build -t notify-proxy:local .     # or: make build
-docker run --rm --env-file .env -p 8000:8000 -v notify-proxy-data:/data notify-proxy:local
+docker run --rm --env-file .env -p 127.0.0.1:8000:8000 -v notify-proxy-data:/data notify-proxy:local
 ```
 
 Open <http://localhost:8000/admin> and log in as `ADMIN_USER` / `ADMIN_PASSWORD`. Data is persisted in the `/data` volume (SQLite). In production, put the admin UI behind your own reverse proxy / TLS.
