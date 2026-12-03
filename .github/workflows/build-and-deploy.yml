@@ -30,9 +30,8 @@ jobs:
     permissions:
       contents: read
       packages: write # push to ghcr.io
-      id-token: write # Sigstore signing certificate for the attestations
-      attestations: write # store the attestations
-      artifact-metadata: write # storage record linking attestation and registry
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Resolve commit SHA
         id: sha
@@ -102,37 +101,66 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "Pushed ${{ env.GHCR_IMAGE }}@${DIGEST}"
 
+      - name: Logout
+        if: always()
+        run: |
+          docker logout "${{ env.REGISTRY_URL }}" || true
+          docker logout ghcr.io || true
+
+  attest:
+    name: Attest notify-proxy image
+    # Separate from build so a failed SBOM or attestation never blocks deploy.
+    needs: [build]
+    if: github.repository == 'muhkuh2005/notify-proxy'
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # push the attestations to ghcr.io
+      id-token: write # Sigstore signing certificate for the attestations
+      attestations: write # store the attestations
+      artifact-metadata: write # storage record linking attestation and registry
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Login to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GHCR_TOKEN}" | docker login \
+            -u "${{ github.actor }}" \
+            --password-stdin ghcr.io
+
       - name: Generate SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ${{ env.GHCR_IMAGE }}@${{ steps.build.outputs.digest }}
+          image: ${{ env.GHCR_IMAGE }}@${{ env.DIGEST }}
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           format: cyclonedx-json
           output-file: ${{ runner.temp }}/sbom.cdx.json
           upload-artifact: true
+          artifact-name: notify-proxy.cdx.json
           upload-release-assets: false
 
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
           subject-name: ${{ env.GHCR_IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ env.DIGEST }}
           push-to-registry: true
 
       - name: Attest SBOM
         uses: actions/attest@v4
         with:
           subject-name: ${{ env.GHCR_IMAGE }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ env.DIGEST }}
           sbom-path: ${{ runner.temp }}/sbom.cdx.json
           push-to-registry: true
 
       - name: Logout
         if: always()
-        run: |
-          docker logout "${{ env.REGISTRY_URL }}" || true
-          docker logout ghcr.io || true
+        run: docker logout ghcr.io || true
 
   deploy:
     name: Deploy notify-proxy
