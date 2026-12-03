@@ -146,14 +146,16 @@ def _provider_config(name: str, env: Mapping[str, str]) -> ProviderConfig | None
 
 def build_provider_configs(enabled: list[str], env: Mapping[str, str]) -> dict[str, ProviderConfig]:
     """Configs for every enabled provider that has the env it needs."""
+    # The warnings leave out the provider name: CodeQL classes the value of
+    # OAUTH_ENABLED_PROVIDERS as a credential (py/clear-text-logging-sensitive-data).
     configs: dict[str, ProviderConfig] = {}
     for name in enabled:
         if not _PROVIDER_NAME.match(name):
-            logger.warning("ignoring OAuth provider with invalid name %r", name)
+            logger.warning("OAUTH_ENABLED_PROVIDERS: ignoring an entry that is not a valid provider name")
             continue
         cfg = _provider_config(name, env)
         if cfg is None:
-            logger.warning("OAuth provider %r is enabled but not configured", name)
+            logger.warning("OAUTH_ENABLED_PROVIDERS: an enabled provider lacks its client id or discovery URL")
             continue
         configs[name] = cfg
     return configs
