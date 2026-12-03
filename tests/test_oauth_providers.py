@@ -11,6 +11,7 @@ import pytest
 import app.main  # noqa: F401  (side effect: create tables)
 from app import auth
 from app.routes import auth as auth_routes
+from tests.child_coverage import coverage_env
 
 
 def _configs(enabled, **env):
@@ -258,6 +259,7 @@ def test_gitlab_login_redirect_carries_pkce_nonce_and_state(tmp_path):
         "SESSION_SECRET": "x" * 48,
         "BASE_URL": "https://notify.example.com",
         "DATABASE_URL": f"sqlite:///{(tmp_path / 'e2e.db').as_posix()}",
+        **coverage_env(tmp_path),
     })
     root = Path(__file__).resolve().parent.parent
     result = subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
