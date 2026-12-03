@@ -30,7 +30,7 @@ Run `make help` for all targets. Without `make`, the commands are in the
 
 ```bash
 make lint   # ruff check (pyflakes rules)
-make test   # pytest with the 72 % coverage gate
+make test   # pytest with the 99 % coverage gate (lines and branches)
 ```
 
 CI runs exactly these two targets on every pull request. Nothing runs on
