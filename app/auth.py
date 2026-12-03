@@ -1,20 +1,31 @@
 """Authentication & authorization.
 
-Two modes, chosen by env:
+Three modes, chosen by env:
 
-- **OAuth mode** (when `OAUTH_ENABLED_PROVIDERS` is set): users log in via GitHub
-  or Microsoft365. A successful login only *authenticates* — access requires an
-  `approved` status. Admins approve/block users.
+- **OAuth/OIDC mode** (when `OAUTH_ENABLED_PROVIDERS` is set): users log in via
+  GitHub, Microsoft365, Google, GitLab (also self-hosted) or any OpenID Connect
+  provider with a discovery URL (e.g. Authentik, Keycloak).
+- **Proxy mode** (when `PROXY_AUTH_ENABLED` is true): an authenticating reverse
+  proxy (e.g. the Authentik outpost / Traefik forwardAuth) passes the user in
+  headers. Headers count only from `PROXY_AUTH_TRUSTED_PROXIES`. Combines with
+  OAuth mode.
 - **Basic mode** (default / fallback): the legacy single admin via HTTP Basic
   (`ADMIN_USER` / `ADMIN_PASSWORD`). Treated as an all-powerful admin.
+
+In OAuth and proxy mode a successful login only *authenticates* — access
+requires an `approved` status. Admins approve/block users.
 
 Authorization helpers (`can_edit` / `can_view`) implement per-resource ownership:
 an admin may touch everything; a regular user may edit only resources they own,
 and may view/use resources they own or that are marked `global`.
 """
+import ipaddress
 import logging
 import os
+import re
 import secrets as _secrets
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from authlib.integrations.starlette_client import OAuth
 from fastapi import Depends, HTTPException, Request, status
@@ -34,34 +45,135 @@ ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("OAUTH_ADMIN_EMAILS", 
 BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")
 
 
+def _env_flag(env: Mapping[str, str], key: str) -> bool:
+    return env.get(key, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def oauth_enabled() -> bool:
     return bool(ENABLED_PROVIDERS)
 
 
+# ── Provider configuration ──────────────────────────────────────────────────
+OIDC_DEFAULT_SCOPE = "openid email profile"
+# Provider names end up in URL paths and env var names.
+_PROVIDER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    name: str
+    label: str
+    kind: str  # "github" (REST profile) or "oidc" (ID token / userinfo claims)
+    register_kwargs: dict = field(default_factory=dict)
+    discovery_url: str | None = None
+    # Compare the metadata `issuer` with the discovery URL before login
+    # (v5.0.0-10.5.3). Off for Microsoft: its multi-tenant issuer is a template.
+    check_issuer: bool = False
+    # Treat the `email` claim as verified even without `email_verified: true`.
+    trust_email: bool = False
+
+
+def _oidc_config(name: str, label: str, discovery_url: str, client_id: str,
+                 client_secret: str | None, scope: str, trust_email: bool = False) -> ProviderConfig:
+    return ProviderConfig(
+        name=name,
+        label=label,
+        kind="oidc",
+        discovery_url=discovery_url,
+        check_issuer=True,
+        trust_email=trust_email,
+        register_kwargs={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "server_metadata_url": discovery_url,
+            "client_kwargs": {"scope": scope, "code_challenge_method": "S256"},
+        },
+    )
+
+
+def _provider_config(name: str, env: Mapping[str, str]) -> ProviderConfig | None:
+    if name == "github":
+        if not env.get("GITHUB_CLIENT_ID"):
+            return None
+        return ProviderConfig(name="github", label="GitHub", kind="github", register_kwargs={
+            "client_id": env["GITHUB_CLIENT_ID"],
+            "client_secret": env.get("GITHUB_CLIENT_SECRET"),
+            "access_token_url": "https://github.com/login/oauth/access_token",
+            "authorize_url": "https://github.com/login/oauth/authorize",
+            "api_base_url": "https://api.github.com/",
+            "client_kwargs": {"scope": "read:user user:email"},
+        })
+    if name == "microsoft":
+        if not env.get("MICROSOFT_CLIENT_ID"):
+            return None
+        tenant = env.get("MICROSOFT_TENANT", "common")
+        url = f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration"
+        return ProviderConfig(name="microsoft", label="Microsoft", kind="oidc", discovery_url=url,
+                              register_kwargs={
+                                  "client_id": env["MICROSOFT_CLIENT_ID"],
+                                  "client_secret": env.get("MICROSOFT_CLIENT_SECRET"),
+                                  "server_metadata_url": url,
+                                  "client_kwargs": {"scope": OIDC_DEFAULT_SCOPE},
+                              })
+    if name == "google":
+        if not env.get("GOOGLE_CLIENT_ID"):
+            return None
+        return _oidc_config("google", "Google", "https://accounts.google.com/.well-known/openid-configuration",
+                            env["GOOGLE_CLIENT_ID"], env.get("GOOGLE_CLIENT_SECRET"), OIDC_DEFAULT_SCOPE)
+    if name == "gitlab":
+        if not env.get("GITLAB_CLIENT_ID"):
+            return None
+        base = (env.get("GITLAB_BASE_URL") or "https://gitlab.com").rstrip("/")
+        return _oidc_config("gitlab", "GitLab", f"{base}/.well-known/openid-configuration",
+                            env["GITLAB_CLIENT_ID"], env.get("GITLAB_CLIENT_SECRET"), OIDC_DEFAULT_SCOPE)
+    # Any other name: a generic OIDC provider configured via OIDC_<NAME>_*.
+    prefix = f"OIDC_{name.upper().replace('-', '_')}_"
+    discovery_url = env.get(prefix + "DISCOVERY_URL")
+    client_id = env.get(prefix + "CLIENT_ID")
+    if not (discovery_url and client_id):
+        return None
+    return _oidc_config(
+        name,
+        env.get(prefix + "LABEL") or name.capitalize(),
+        discovery_url,
+        client_id,
+        env.get(prefix + "CLIENT_SECRET"),
+        env.get(prefix + "SCOPE") or OIDC_DEFAULT_SCOPE,
+        trust_email=_env_flag(env, prefix + "TRUST_EMAIL"),
+    )
+
+
+def build_provider_configs(enabled: list[str], env: Mapping[str, str]) -> dict[str, ProviderConfig]:
+    """Configs for every enabled provider that has the env it needs."""
+    configs: dict[str, ProviderConfig] = {}
+    for name in enabled:
+        if not _PROVIDER_NAME.match(name):
+            logger.warning("ignoring OAuth provider with invalid name %r", name)
+            continue
+        cfg = _provider_config(name, env)
+        if cfg is None:
+            logger.warning("OAuth provider %r is enabled but not configured", name)
+            continue
+        configs[name] = cfg
+    return configs
+
+
+def issuer_matches(issuer: str | None, discovery_url: str | None) -> bool:
+    """True when the metadata issuer is the one the discovery URL belongs to."""
+    if not issuer or not discovery_url:
+        return False
+    return discovery_url == issuer.rstrip("/") + "/.well-known/openid-configuration"
+
+
 # ── Authlib provider registration ───────────────────────────────────────────
 oauth = OAuth()
+PROVIDERS: dict[str, ProviderConfig] = {}
 
 
 def _register_providers() -> None:
-    if "github" in ENABLED_PROVIDERS and os.environ.get("GITHUB_CLIENT_ID"):
-        oauth.register(
-            name="github",
-            client_id=os.environ["GITHUB_CLIENT_ID"],
-            client_secret=os.environ.get("GITHUB_CLIENT_SECRET"),
-            access_token_url="https://github.com/login/oauth/access_token",
-            authorize_url="https://github.com/login/oauth/authorize",
-            api_base_url="https://api.github.com/",
-            client_kwargs={"scope": "read:user user:email"},
-        )
-    if "microsoft" in ENABLED_PROVIDERS and os.environ.get("MICROSOFT_CLIENT_ID"):
-        tenant = os.environ.get("MICROSOFT_TENANT", "common")
-        oauth.register(
-            name="microsoft",
-            client_id=os.environ["MICROSOFT_CLIENT_ID"],
-            client_secret=os.environ.get("MICROSOFT_CLIENT_SECRET"),
-            server_metadata_url=f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration",
-            client_kwargs={"scope": "openid email profile"},
-        )
+    PROVIDERS.update(build_provider_configs(ENABLED_PROVIDERS, os.environ))
+    for name, cfg in PROVIDERS.items():
+        oauth.register(name=name, **cfg.register_kwargs)
 
 
 _register_providers()
@@ -70,6 +182,62 @@ _register_providers()
 def available_providers() -> list[str]:
     """Providers that are both enabled and have credentials registered."""
     return [p for p in ENABLED_PROVIDERS if oauth.create_client(p) is not None]
+
+
+def provider_label(name: str) -> str:
+    cfg = PROVIDERS.get(name)
+    return cfg.label if cfg else name.capitalize()
+
+
+def provider_trusts_email(name: str) -> bool:
+    cfg = PROVIDERS.get(name)
+    return bool(cfg and cfg.trust_email)
+
+
+# ── Proxy (trusted header) configuration ────────────────────────────────────
+def parse_trusted_proxies(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    networks = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(part, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"PROXY_AUTH_TRUSTED_PROXIES: invalid address or network {part!r}") from exc
+    return networks
+
+
+PROXY_AUTH_ENABLED = _env_flag(os.environ, "PROXY_AUTH_ENABLED")
+def _trusted_networks_or_none(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parsed networks, or none at all if any entry is invalid.
+
+    main.py reports the error at boot; never trust a half-parsed list.
+    """
+    try:
+        return parse_trusted_proxies(raw)
+    except ValueError:
+        return []
+
+
+PROXY_TRUSTED_PROXIES_RAW = os.environ.get("PROXY_AUTH_TRUSTED_PROXIES", "")
+PROXY_TRUSTED_NETWORKS = _trusted_networks_or_none(PROXY_TRUSTED_PROXIES_RAW)
+PROXY_UID_HEADER = os.environ.get("PROXY_AUTH_UID_HEADER", "X-authentik-uid")
+PROXY_EMAIL_HEADER = os.environ.get("PROXY_AUTH_EMAIL_HEADER", "X-authentik-email")
+PROXY_NAME_HEADER = os.environ.get("PROXY_AUTH_NAME_HEADER", "X-authentik-name")
+PROXY_TRUST_EMAIL = _env_flag(os.environ, "PROXY_AUTH_TRUST_EMAIL")
+PROXY_LOGOUT_URL = os.environ.get("PROXY_AUTH_LOGOUT_URL", "")
+PROXY_PROVIDER = "proxy"
+PROXY_HEADER_MAX_LEN = 320
+
+
+def proxy_auth_enabled() -> bool:
+    return PROXY_AUTH_ENABLED
+
+
+def login_enabled() -> bool:
+    """True when users log in (OAuth and/or proxy) instead of Basic auth."""
+    return oauth_enabled() or proxy_auth_enabled()
 
 
 # ── User upsert from provider userinfo ──────────────────────────────────────
@@ -137,7 +305,53 @@ def _check_basic(credentials: HTTPBasicCredentials | None) -> User:
     return _basic_admin()
 
 
+def _from_trusted_proxy(request: Request) -> bool:
+    client = getattr(request, "client", None)
+    if client is None:
+        return False
+    try:
+        peer = ipaddress.ip_address(client.host)
+    except ValueError:
+        return False
+    return any(peer in net for net in PROXY_TRUSTED_NETWORKS)
+
+
+def _header(request: Request, name: str) -> str | None:
+    raw = request.headers.get(name.lower())
+    if not raw:
+        return None
+    # Starlette decodes header bytes as latin-1; proxies send UTF-8.
+    try:
+        value = raw.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        value = raw
+    value = value.strip()[:PROXY_HEADER_MAX_LEN]
+    return value or None
+
+
+def _proxy_user(request: Request, db: Session) -> User | None:
+    """The user the trusted proxy asserts, created or updated on the fly."""
+    if not _from_trusted_proxy(request):
+        return None
+    sub = _header(request, PROXY_UID_HEADER)
+    if not sub:
+        return None
+    email = _header(request, PROXY_EMAIL_HEADER)
+    name = _header(request, PROXY_NAME_HEADER)
+    u = db.query(User).filter(User.provider == PROXY_PROVIDER, User.provider_sub == sub).first()
+    # Skip the write when nothing changed (upsert_user never clears a field).
+    if u is not None and email in (None, u.email) and name in (None, u.name):
+        return u
+    return upsert_user(db, PROXY_PROVIDER, sub, email, name, email_verified=PROXY_TRUST_EMAIL)
+
+
 def _session_user(request: Request, db: Session) -> User | None:
+    if proxy_auth_enabled():
+        u = _proxy_user(request, db)
+        if u is not None:
+            return u
+    if not oauth_enabled():
+        return None  # proxy-only mode has no session cookie
     uid = request.session.get("uid")
     if not uid:
         return None
@@ -155,7 +369,7 @@ def require_login(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """Any authenticated principal (used for the 'pending approval' page)."""
-    if not oauth_enabled():
+    if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
     if u is None:
@@ -169,7 +383,7 @@ def require_user(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """An approved user (or admin). Pending -> /pending, blocked -> 403."""
-    if not oauth_enabled():
+    if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
     if u is None:
@@ -186,7 +400,7 @@ def require_admin(
     db: Session = Depends(get_db),
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
-    if not oauth_enabled():
+    if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
     if u is None:

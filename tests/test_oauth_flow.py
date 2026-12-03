@@ -43,11 +43,16 @@ class _FakeClient:
     Set ``raise_token`` to simulate an ``authorize_access_token`` failure.
     """
 
-    def __init__(self, token=None, responses=None, raise_token=False):
+    def __init__(self, token=None, responses=None, raise_token=False, userinfo=None):
         self._token = token if token is not None else {}
         self._responses = responses or {}
         self._raise_token = raise_token
+        self._userinfo = userinfo
         self.calls = []  # record of get() paths, for assertions
+
+    async def userinfo(self, token=None):
+        self.calls.append("userinfo")
+        return self._userinfo or {}
 
     async def authorize_access_token(self, request):
         if self._raise_token:
@@ -386,3 +391,126 @@ def test_logout_basic_mode_does_not_touch_session(monkeypatch):
     resp = auth_routes.logout(req)
     assert resp.status_code == 303
     assert resp.headers["location"] == "/login"
+
+
+# ── oauth_callback: GitLab and generic OIDC ─────────────────────────────────
+def _with_trust_email(monkeypatch, provider, trust):
+    monkeypatch.setattr(auth, "PROVIDERS", {provider: auth.ProviderConfig(
+        name=provider, label=provider, kind="oidc", register_kwargs={}, trust_email=trust)})
+
+
+def test_callback_gitlab_creates_user_from_id_token_claims(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
+    _enable_oauth(monkeypatch, providers=("gitlab",))
+    client = _FakeClient(token={"userinfo": {
+        "sub": "42", "nickname": "jdoe", "email": "j@example.com", "email_verified": True}})
+    _patch_client(monkeypatch, client)
+
+    req = _fake_request()
+    resp = asyncio.run(auth_routes.oauth_callback("gitlab", req, db))
+
+    assert resp.status_code == 303
+    user = db.query(User).filter(User.provider == "gitlab", User.provider_sub == "42").first()
+    assert user.name == "jdoe"  # no `name` claim -> nickname
+    assert user.email == "j@example.com"
+    assert client.calls == []
+
+
+def test_callback_generic_oidc_falls_back_to_userinfo_endpoint(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
+    _enable_oauth(monkeypatch, providers=("authentik",))
+    client = _FakeClient(token={"access_token": "t"}, userinfo={
+        "sub": "ak-1", "preferred_username": "alice", "email": "alice@example.com"})
+    _patch_client(monkeypatch, client)
+
+    req = _fake_request()
+    asyncio.run(auth_routes.oauth_callback("authentik", req, db))
+
+    user = db.query(User).filter(User.provider == "authentik").first()
+    assert user.provider_sub == "ak-1" and user.name == "alice"
+    assert client.calls == ["userinfo"]
+
+
+def test_callback_generic_oidc_unverified_email_never_grants_admin(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
+    _enable_oauth(monkeypatch, providers=("authentik",))
+    _with_trust_email(monkeypatch, "authentik", False)
+    client = _FakeClient(token={"userinfo": {
+        "sub": "ak-1", "email": "alice@example.com", "email_verified": False}})
+    _patch_client(monkeypatch, client)
+
+    resp = asyncio.run(auth_routes.oauth_callback("authentik", _fake_request(), db))
+
+    assert resp.headers["location"] == "/pending"
+    user = db.query(User).filter(User.provider == "authentik").first()
+    assert user.role == "user" and user.status == "pending"
+
+
+def test_callback_generic_oidc_trust_email_opt_in_grants_admin(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
+    _enable_oauth(monkeypatch, providers=("authentik",))
+    _with_trust_email(monkeypatch, "authentik", True)
+    client = _FakeClient(token={"userinfo": {"sub": "ak-1", "email": "alice@example.com"}})
+    _patch_client(monkeypatch, client)
+
+    resp = asyncio.run(auth_routes.oauth_callback("authentik", _fake_request(), db))
+
+    assert resp.headers["location"] == "/admin"
+
+
+def test_callback_non_microsoft_ignores_preferred_username_as_email(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
+    _enable_oauth(monkeypatch, providers=("gitlab",))
+    client = _FakeClient(token={"userinfo": {"sub": "7", "preferred_username": "jdoe"}})
+    _patch_client(monkeypatch, client)
+
+    asyncio.run(auth_routes.oauth_callback("gitlab", _fake_request(), db))
+
+    user = db.query(User).filter(User.provider == "gitlab").first()
+    assert user.email is None and user.name == "jdoe"
+
+
+def test_callback_fetches_email_from_userinfo_when_id_token_lacks_it(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"j@example.com"})
+    _enable_oauth(monkeypatch, providers=("gitlab",))
+    _with_trust_email(monkeypatch, "gitlab", False)
+    client = _FakeClient(token={"userinfo": {"sub": "42", "name": "J"}},
+                         userinfo={"sub": "42", "email": "j@example.com", "email_verified": True})
+    _patch_client(monkeypatch, client)
+
+    resp = asyncio.run(auth_routes.oauth_callback("gitlab", _fake_request(), db))
+
+    assert client.calls == ["userinfo"]
+    assert resp.headers["location"] == "/admin"
+    user = db.query(User).filter(User.provider == "gitlab").first()
+    assert user.email == "j@example.com"
+
+
+def test_callback_ignores_userinfo_email_of_another_subject(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@example.com"})
+    _enable_oauth(monkeypatch, providers=("gitlab",))
+    db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
+    db.commit()
+    client = _FakeClient(token={"userinfo": {"sub": "42"}},
+                         userinfo={"sub": "99", "email": "boss@example.com", "email_verified": True})
+    _patch_client(monkeypatch, client)
+
+    asyncio.run(auth_routes.oauth_callback("gitlab", _fake_request(), db))
+
+    user = db.query(User).filter(User.provider == "gitlab").first()
+    assert user.email is None and user.role == "user"
+
+
+def test_callback_microsoft_without_email_shows_preferred_username_unverified(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@corp.example.com"})
+    _enable_oauth(monkeypatch, providers=("microsoft",))
+    db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
+    db.commit()
+    client = _FakeClient(token={"userinfo": {"sub": "ms-1", "preferred_username": "boss@corp.example.com"}})
+    _patch_client(monkeypatch, client)
+
+    asyncio.run(auth_routes.oauth_callback("microsoft", _fake_request(), db))
+
+    user = db.query(User).filter(User.provider == "microsoft").first()
+    assert user.email == "boss@corp.example.com"
+    assert user.role == "user"  # preferred_username never grants admin

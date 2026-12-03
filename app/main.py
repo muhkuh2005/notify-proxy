@@ -37,15 +37,24 @@ if auth.oauth_enabled():
         raise RuntimeError("SESSION_SECRET must be set when OAUTH_ENABLED_PROVIDERS is configured.")
     if not auth.available_providers():
         raise RuntimeError(
-            "OAUTH_ENABLED_PROVIDERS is set but no provider has credentials "
-            "(GITHUB_CLIENT_ID / MICROSOFT_CLIENT_ID)."
+            "OAUTH_ENABLED_PROVIDERS is set but no provider is configured. Set "
+            "<NAME>_CLIENT_ID for github/microsoft/google/gitlab, or "
+            "OIDC_<NAME>_DISCOVERY_URL and OIDC_<NAME>_CLIENT_ID for a generic OIDC provider."
         )
-elif os.environ.get("ADMIN_PASSWORD", "") in ("", "changeme"):
+if auth.proxy_auth_enabled():
+    # Proxy mode: identity headers are only safe from known proxy addresses.
+    auth.parse_trusted_proxies(auth.PROXY_TRUSTED_PROXIES_RAW)  # raises on a bad entry
+    if not auth.PROXY_TRUSTED_NETWORKS:
+        raise RuntimeError(
+            "PROXY_AUTH_ENABLED is set but PROXY_AUTH_TRUSTED_PROXIES is empty. "
+            "List the address or network of the authenticating proxy."
+        )
+if not auth.login_enabled() and os.environ.get("ADMIN_PASSWORD", "") in ("", "changeme"):
     # Basic mode: refuse to boot with an unset/default password — the admin UI
     # has no other auth gate, so a weak password exposes every stored bot token.
     raise RuntimeError(
         "ADMIN_PASSWORD is unset or still 'changeme'. Set a strong ADMIN_PASSWORD, "
-        "or enable OAuth via OAUTH_ENABLED_PROVIDERS."
+        "or enable OAuth via OAUTH_ENABLED_PROVIDERS or proxy login via PROXY_AUTH_ENABLED."
     )
 
 
