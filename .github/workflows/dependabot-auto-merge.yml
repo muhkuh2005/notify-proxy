@@ -1,0 +1,50 @@
+name: Dependabot auto-merge
+
+# Enables GitHub auto-merge on minor and patch Dependabot PRs. GitHub then
+# merges the PR once every required status check on main has passed; this
+# workflow never merges by itself. Prerequisites (repository settings):
+#   - "Allow auto-merge" is on.
+#   - main is protected and requires the CI and CodeQL checks. Without
+#     required checks, auto-merge would merge the PR immediately.
+# Major updates and Docker base-image updates stay manual: CI does not build
+# the image, so a broken base image would only surface in the deploy.
+#
+# A merge made with GITHUB_TOKEN starts no push workflows, so Build & Deploy
+# would not run. Store a PAT or GitHub App token with contents and
+# pull-requests write access as the Dependabot secret AUTOMERGE_TOKEN to make
+# auto-merged updates deploy. Without it, the workflow falls back to
+# GITHUB_TOKEN and the update ships with the next other push to main.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    name: Enable auto-merge
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.repository == 'muhkuh2005/notify-proxy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # merge the PR
+      pull-requests: write # enable auto-merge
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge for minor and patch updates
+        if: >-
+          steps.metadata.outputs.package-ecosystem != 'docker' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-patch')
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"
