@@ -39,6 +39,9 @@ async def resolve_channel_id(
 
     if _is_raw_id(target):
         return target
+    # "@" alone names no user: skip the lookup instead of calling /users/username/
+    if target == "@":
+        return None
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:

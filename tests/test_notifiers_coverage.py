@@ -314,6 +314,15 @@ def test_mattermost_dm_creation_failure_returns_none(caplog):
     assert any("create DM failed 403: no permission" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize("target", ["@", "  @  "])
+def test_mattermost_dm_without_username_makes_no_request(caplog, target):
+    with respx.mock as router:
+        with caplog.at_level(logging.ERROR, logger="app.notifiers.mattermost"):
+            assert _run(mattermost.resolve_channel_id(MM, "tok", target)) is None
+    assert router.calls.call_count == 0
+    assert not caplog.records
+
+
 @pytest.mark.parametrize("target", ["town-square", "#town-square", "~town-square"])
 def test_mattermost_resolve_channel_by_name_strips_prefix(target):
     with respx.mock:
