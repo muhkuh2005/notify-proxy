@@ -167,6 +167,30 @@ def test_coolify_webhook_with_invalid_json_is_treated_as_empty_ping(db, sent):
     assert not any(k in sent for k in ("ntfy", "telegram_detail", "slack"))
 
 
+
+@pytest.mark.parametrize("body", [b"[1]", b'"x"', b"42", b"null"])
+def test_project_webhook_with_non_object_json_dispatches_empty_payload(db, sent, body):
+    p = _project(db, f"nonobj-{body.hex()}")
+    bot = _bot(db, f"nonobj-ntfy-{body.hex()}", DestinationType.ntfy, ntfy_url="https://ntfy.example")
+    d = _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
+
+    r = TestClient(app).post(f"/webhook/{p.token}", content=body,
+                             headers={"content-type": "application/json"})
+
+    assert r.status_code == 200
+    assert r.json() == {"project": p.name, "results": [{"dest_id": d.id, "type": "ntfy", "ok": True}]}
+    (args, kwargs), = sent["ntfy"]
+    assert args[:3] == ("https://ntfy.example", "alerts", f"ℹ️ {p.name}: unknown")
+
+
+@pytest.mark.parametrize("body", [b"[1]", b'"x"', b"42", b"null"])
+def test_coolify_webhook_with_non_object_json_is_treated_as_empty_ping(db, sent, body):
+    r = TestClient(app).post("/webhook/coolify/test-incoming-token", content=body,
+                             headers={"content-type": "application/json"})
+    assert r.status_code == 200
+    assert r.json() == {"routed": False, "reason": "empty ping"}
+    assert not any(k in sent for k in ("ntfy", "telegram_detail", "slack"))
+
 # ── Destination wiring ──────────────────────────────────────────────────────
 def test_misconfigured_destinations_are_reported_not_sent(db, sent, caplog):
     p = _project(db, "misconf")
