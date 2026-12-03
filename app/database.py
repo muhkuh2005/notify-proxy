@@ -20,8 +20,9 @@ def check_sqlite_path(url: str) -> None:
         return
     directory = os.path.dirname(os.path.abspath(database))
     if not os.path.isdir(directory):
+        safe_url = parsed.render_as_string(hide_password=True)
         raise RuntimeError(
-            f"SQLite directory {directory!r} does not exist (DATABASE_URL={url!r}). "
+            f"SQLite directory {directory!r} does not exist (DATABASE_URL={safe_url!r}). "
             "Create it, or point DATABASE_URL elsewhere, e.g. for local development: "
             "DATABASE_URL=sqlite:///./notify-proxy.db"
         )

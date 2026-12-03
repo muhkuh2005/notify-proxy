@@ -35,3 +35,15 @@ def test_existing_sqlite_directory_passes(tmp_path):
 )
 def test_non_file_urls_are_ignored(url):
     check_sqlite_path(url)
+
+
+def test_error_message_hides_database_password(tmp_path):
+    missing = tmp_path / "nope"
+    url = f"sqlite+pysqlcipher://:s3cret-passphrase@/{missing}/notify-proxy.db"
+
+    with pytest.raises(RuntimeError) as exc:
+        check_sqlite_path(url)
+
+    message = str(exc.value)
+    assert "s3cret-passphrase" not in message
+    assert "***" in message
