@@ -506,11 +506,6 @@ def test_destination_set_events_invalid_400(client, db):
     assert d.event_filter == "deployment"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: destination_set_filter calls FilterMode(filter_mode) unguarded, so an "
-           "invalid value raises ValueError -> 500 (project_set_filter returns 400).",
-)
 def test_destination_set_filter_invalid_should_be_400(db):
     p = _project(db)
     d = _tg_dest(db, p, None, telegram_chat_id="1")
