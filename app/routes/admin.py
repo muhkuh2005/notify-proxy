@@ -275,7 +275,10 @@ def destination_set_filter(
     user: User = Depends(require_user),
 ):
     dest = _dest_for_edit(db, dest_id, user)
-    dest.filter_mode = FilterMode(filter_mode) if filter_mode != "inherit" else None
+    try:
+        dest.filter_mode = FilterMode(filter_mode) if filter_mode != "inherit" else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid filter_mode")
     db.commit()
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
