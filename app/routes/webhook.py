@@ -222,6 +222,15 @@ def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = 
     return title, "\n".join(parts)
 
 
+async def _read_json_object(request: Request) -> dict:
+    """Return the JSON body as a dict; malformed or non-object JSON yields {}."""
+    try:
+        payload = await request.json()
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 @router.post("/webhook/{token}")
 async def receive_webhook(token: str, request: Request, db: Session = Depends(get_db)):
     project = (
@@ -233,10 +242,7 @@ async def receive_webhook(token: str, request: Request, db: Session = Depends(ge
     if not project:
         raise HTTPException(status_code=404, detail="unknown token")
 
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
+    payload = await _read_json_object(request)
 
     logger.info("webhook project=%s payload_keys=%s", project.name, list(payload.keys()))
     results = await _dispatch(project, payload, db)
@@ -410,10 +416,7 @@ async def receive_coolify_webhook(token: str, request: Request, db: Session = De
     if not COOLIFY_INCOMING_TOKEN or token != COOLIFY_INCOMING_TOKEN:
         raise HTTPException(status_code=404, detail="unknown token")
 
-    try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
+    payload = await _read_json_object(request)
 
     app_uuid = payload.get("application_uuid", "")
     app_name = payload.get("application_name", payload.get("name", ""))
