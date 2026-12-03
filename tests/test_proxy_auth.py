@@ -19,6 +19,7 @@ from app import auth
 from app.database import SessionLocal
 from app.models import User
 from app.routes import auth as auth_routes
+from tests.child_coverage import coverage_env
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -231,6 +232,7 @@ def _boot(tmp_path, env_extra, script_tail):
     env.pop("ADMIN_PASSWORD", None)
     env.update(env_extra)
     env["DATABASE_URL"] = f"sqlite:///{(tmp_path / 'proxy_wiring.db').as_posix()}"
+    env.update(coverage_env(tmp_path))
     script = (
         "from fastapi.testclient import TestClient;"
         "from app.main import app;"

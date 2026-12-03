@@ -37,7 +37,7 @@ if auth.oauth_enabled():
         raise RuntimeError("SESSION_SECRET must be set when OAUTH_ENABLED_PROVIDERS is configured.")
     if not auth.available_providers():
         raise RuntimeError(
-            "OAUTH_ENABLED_PROVIDERS is set but no provider is configured. Set "
+            "OAUTH_ENABLED_PROVIDERS is set but no provider has credentials. Set "
             "<NAME>_CLIENT_ID for github/microsoft/google/gitlab, or "
             "OIDC_<NAME>_DISCOVERY_URL and OIDC_<NAME>_CLIENT_ID for a generic OIDC provider."
         )

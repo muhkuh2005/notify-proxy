@@ -172,8 +172,10 @@ PROVIDERS: dict[str, ProviderConfig] = {}
 
 
 def _register_providers() -> None:
-    PROVIDERS.update(build_provider_configs(ENABLED_PROVIDERS, os.environ))
-    for name, cfg in PROVIDERS.items():
+    configs = build_provider_configs(ENABLED_PROVIDERS, os.environ)
+    PROVIDERS.clear()
+    PROVIDERS.update(configs)
+    for name, cfg in configs.items():
         oauth.register(name=name, **cfg.register_kwargs)
 
 
