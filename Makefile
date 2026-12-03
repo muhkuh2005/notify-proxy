@@ -30,7 +30,7 @@ dev: ## Run the app with auto-reload on http://127.0.0.1:8000 (PORT=… to chang
 	$(PYTHON) -m uvicorn app.main:app --reload --port $(PORT)
 
 test: ## Run the test suite with the CI coverage gate
-	$(PYTHON) -m pytest -q --cov=app --cov-report=term-missing --cov-fail-under=72
+	$(PYTHON) -m pytest -q --cov=app --cov-branch --cov-report=term-missing --cov-fail-under=99
 
 lint: ## Lint with ruff (same rules as CI)
 	$(PYTHON) -m ruff check .
