@@ -143,7 +143,9 @@ OIDC_AUTHENTIK_LABEL=Company SSO
 ```
 
 The app uses PKCE (S256) and refuses to log in if the provider's `issuer` does not
-belong to the discovery URL.
+belong to the discovery URL. In Authentik keep the provider's *Issuer mode* at
+"Each provider has a different issuer" (the default); the shared-issuer mode fails
+this check.
 
 ### Authentik as an authenticating proxy (forward auth)
 
@@ -153,23 +155,34 @@ notify-proxy reads `X-authentik-uid`, `X-authentik-email` and `X-authentik-name`
 
 ```
 PROXY_AUTH_ENABLED=true
-PROXY_AUTH_TRUSTED_PROXIES=172.16.0.0/12    # the proxy's address as the app sees it
+PROXY_AUTH_TRUSTED_PROXIES=10.0.1.5    # exactly the proxy's address as the app sees it
 PROXY_AUTH_LOGOUT_URL=/outpost.goauthentik.io/sign_out
 ```
 
-Security requirements:
+Security requirements (operator responsibility):
 
 - **Anyone who can reach the app directly can send these headers.** Only the
   addresses in `PROXY_AUTH_TRUSTED_PROXIES` are believed, so list exactly the
-  proxy (Traefik or the outpost), and do not publish the app port elsewhere.
-- The proxy must overwrite or strip client-supplied `X-authentik-*` headers.
-  Traefik `forwardAuth` with `authResponseHeaders` and the Authentik outpost do this.
+  proxy (Traefik or the outpost), not a whole Docker range, and do not publish
+  the app port elsewhere.
+- IP trust is weak on shared Docker networks. The bundled `docker-compose.yaml`
+  joins the external `coolify` network, so every container on that network can
+  reach the app. Trust a range there only if you trust all of those containers,
+  and give the proxy a fixed address.
+- The proxy must overwrite or strip client-supplied `X-authentik-*` headers on
+  every route that reaches the app. Check this for your setup (for Traefik:
+  `authResponseHeaders` of the `forwardAuth` middleware). On a route excluded
+  from forward auth, client headers reach the app unchanged from a trusted
+  address. Exclude only `/webhook/*` and `/health`: they do not read the headers.
 - uvicorn rewrites the client address from `X-Forwarded-For` only for peers in
   `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Leave it at the default, otherwise
   the app no longer sees the proxy address and proxy login fails.
-- Exclude `/webhook/*` and `/health` from forward auth: Coolify cannot log in.
+- Coolify cannot log in, so `/webhook/*` and `/health` must bypass forward auth.
 - Authentik users can change their own email, so the header email is unverified
   unless you set `PROXY_AUTH_TRUST_EMAIL=true`.
+- State-changing requests (POST) with a cross-site `Sec-Fetch-Site` or a foreign
+  `Origin` are rejected with 403, because the proxy's login cookie is sent with
+  every request.
 
 Proxy-only mode needs neither `SESSION_SECRET` nor `ADMIN_PASSWORD`.
 

@@ -218,3 +218,48 @@ def test_login_page_shows_provider_labels(monkeypatch):
     assert "Continue with GitLab" in body
     assert "Continue with Company SSO" in body
     assert 'href="/auth/authentik/login"' in body
+
+
+# ── End-to-end through the real Authlib client ──────────────────────────────
+def test_gitlab_login_redirect_carries_pkce_nonce_and_state(tmp_path):
+    """Boot with a self-hosted GitLab and drive /auth/gitlab/login for real."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = (
+        "import respx, httpx;"
+        "from urllib.parse import urlsplit, parse_qs;"
+        "base='https://git.example.com/gitlab';"
+        "meta={'issuer': base, 'authorization_endpoint': base+'/oauth/authorize',"
+        "'token_endpoint': base+'/oauth/token', 'userinfo_endpoint': base+'/oauth/userinfo',"
+        "'jwks_uri': base+'/oauth/discovery/keys'};"
+        "mock=respx.mock(assert_all_called=False); mock.start();"
+        "mock.get(base+'/.well-known/openid-configuration').mock(return_value=httpx.Response(200, json=meta));"
+        "from fastapi.testclient import TestClient;"
+        "from app.main import app;"
+        "c=TestClient(app);"
+        "r=c.get('/auth/gitlab/login', follow_redirects=False);"
+        "assert r.status_code in (302, 307), (r.status_code, r.text);"
+        "loc=r.headers['location']; q=parse_qs(urlsplit(loc).query);"
+        "assert loc.startswith(base+'/oauth/authorize'), loc;"
+        "assert q['code_challenge_method']==['S256'], q;"
+        "assert q['code_challenge'] and q['nonce'] and q['state'], q;"
+        "assert q['redirect_uri']==['https://notify.example.com/auth/gitlab/callback'], q;"
+        "assert q['scope']==['openid email profile'], q;"
+        "print('E2E_OK')"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PROXY_AUTH_", "OAUTH_"))}
+    env.update({
+        "OAUTH_ENABLED_PROVIDERS": "gitlab",
+        "GITLAB_CLIENT_ID": "cid", "GITLAB_CLIENT_SECRET": "sec",
+        "GITLAB_BASE_URL": "https://git.example.com/gitlab/",
+        "SESSION_SECRET": "x" * 48,
+        "BASE_URL": "https://notify.example.com",
+        "DATABASE_URL": f"sqlite:///{(tmp_path / 'e2e.db').as_posix()}",
+    })
+    root = Path(__file__).resolve().parent.parent
+    result = subprocess.run([sys.executable, "-c", script], cwd=root, env=env,
+                            capture_output=True, text=True)
+    assert "E2E_OK" in result.stdout, result.stderr[-3000:]

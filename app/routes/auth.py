@@ -114,7 +114,11 @@ async def oauth_callback(provider: str, request: Request, db: Session = Depends(
             sub = userinfo.get("sub")
             if sub and not userinfo.get("email") and "userinfo" in token:
                 # Some IdPs (e.g. GitLab) put the email only on the userinfo endpoint.
-                extra = await client.userinfo(token=token)
+                try:
+                    extra = await client.userinfo(token=token)
+                except Exception as exc:  # optional: keep the ID token claims
+                    logger.warning("oauth userinfo endpoint failed for %s: %s", provider, exc)
+                    extra = {}
                 if str(extra.get("sub")) == str(sub):  # OIDC Core 5.3.2
                     userinfo = {**extra, **userinfo}
             name = userinfo.get("name") or userinfo.get("nickname") or userinfo.get("preferred_username")

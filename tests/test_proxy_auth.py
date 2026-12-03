@@ -260,3 +260,45 @@ def test_proxy_mode_without_trusted_proxies_refuses_to_boot(tmp_path):
     result = _boot(tmp_path, {"PROXY_AUTH_ENABLED": "true"}, "print('BOOTED')")
     assert "BOOTED" not in result.stdout
     assert "PROXY_AUTH_TRUSTED_PROXIES" in result.stderr
+
+
+# ── Review fixes ────────────────────────────────────────────────────────────
+def test_existing_pending_proxy_user_is_promoted_once_email_is_trusted(db, proxy_on, monkeypatch):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
+    db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
+    db.add(User(provider="proxy", provider_sub="ak-uid-1", email="alice@example.com",
+                name="Alice", role="user", status="pending"))
+    db.commit()
+    monkeypatch.setattr(auth, "PROXY_TRUST_EMAIL", True)
+    assert auth.require_admin(_req(), db, None).is_admin
+
+
+def _unsafe(headers_extra, method="POST"):
+    req = _req(headers={**HEADERS, "host": "notify.example.com", **headers_extra})
+    req.method = method
+    return req
+
+
+@pytest.mark.parametrize("extra", [
+    {"sec-fetch-site": "cross-site"},
+    {"sec-fetch-site": "same-site"},
+    {"origin": "https://evil.example.com"},
+    {"origin": "null"},
+])
+def test_v5_0_0_3_5_1_cross_site_unsafe_request_is_not_authenticated(db, proxy_on, extra):
+    with pytest.raises(HTTPException) as ei:
+        auth.require_user(_unsafe(extra), db, None)
+    assert ei.value.status_code == 403
+
+
+@pytest.mark.parametrize("extra", [
+    {"sec-fetch-site": "same-origin"},
+    {"origin": "https://notify.example.com"},
+    {},  # non-browser client: no Origin, no Sec-Fetch-Site
+])
+def test_v5_0_0_3_5_1_same_origin_unsafe_request_is_allowed(db, proxy_on, extra):
+    assert auth.require_user(_unsafe(extra), db, None).provider == "proxy"
+
+
+def test_cross_site_get_is_allowed(db, proxy_on):
+    assert auth.require_user(_unsafe({"sec-fetch-site": "cross-site"}, method="GET"), db, None)

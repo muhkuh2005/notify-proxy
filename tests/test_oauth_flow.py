@@ -514,3 +514,21 @@ def test_callback_microsoft_without_email_shows_preferred_username_unverified(mo
     user = db.query(User).filter(User.provider == "microsoft").first()
     assert user.email == "boss@corp.example.com"
     assert user.role == "user"  # preferred_username never grants admin
+
+
+def test_callback_keeps_id_token_claims_when_userinfo_fetch_fails(monkeypatch, db):
+    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
+    _enable_oauth(monkeypatch, providers=("microsoft",))
+
+    class _Failing(_FakeClient):
+        async def userinfo(self, token=None):
+            raise RuntimeError("userinfo endpoint down")
+
+    client = _Failing(token={"userinfo": {"sub": "ms-2", "name": "Ms User",
+                                          "preferred_username": "ms@corp.example.com"}})
+    _patch_client(monkeypatch, client)
+
+    asyncio.run(auth_routes.oauth_callback("microsoft", _fake_request(), db))
+
+    user = db.query(User).filter(User.provider == "microsoft").first()
+    assert user.name == "Ms User" and user.email == "ms@corp.example.com"
