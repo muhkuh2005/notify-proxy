@@ -148,13 +148,13 @@ def test_server_event_with_type_and_message_shows_both():
 def test_project_webhook_with_invalid_json_dispatches_empty_payload(db, sent):
     p = _project(db, "badjson")
     bot = _bot(db, "badjson-ntfy", DestinationType.ntfy, ntfy_url="https://ntfy.example")
-    d = _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
+    _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
 
     r = TestClient(app).post(f"/webhook/{p.token}", content=b"{not json",
                              headers={"content-type": "application/json"})
 
     assert r.status_code == 200
-    assert r.json() == {"project": p.name, "results": [{"dest_id": d.id, "type": "ntfy", "ok": True}]}
+    assert r.json() == {"project": p.name, "queued": True}
     (args, kwargs), = sent["ntfy"]
     assert args[:3] == ("https://ntfy.example", "alerts", f"ℹ️ {p.name}: unknown")
 
@@ -172,13 +172,13 @@ def test_coolify_webhook_with_invalid_json_is_treated_as_empty_ping(db, sent):
 def test_project_webhook_with_non_object_json_dispatches_empty_payload(db, sent, body):
     p = _project(db, f"nonobj-{body.hex()}")
     bot = _bot(db, f"nonobj-ntfy-{body.hex()}", DestinationType.ntfy, ntfy_url="https://ntfy.example")
-    d = _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
+    _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
 
     r = TestClient(app).post(f"/webhook/{p.token}", content=body,
                              headers={"content-type": "application/json"})
 
     assert r.status_code == 200
-    assert r.json() == {"project": p.name, "results": [{"dest_id": d.id, "type": "ntfy", "ok": True}]}
+    assert r.json() == {"project": p.name, "queued": True}
     (args, kwargs), = sent["ntfy"]
     assert args[:3] == ("https://ntfy.example", "alerts", f"ℹ️ {p.name}: unknown")
 
