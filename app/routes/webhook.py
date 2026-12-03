@@ -233,7 +233,7 @@ async def _read_json_object(request: Request) -> dict:
 
 @router.post("/webhook/{token}")
 async def receive_webhook(token: str, request: Request, background_tasks: BackgroundTasks,
-                          db: Session = Depends(get_db)):
+                          db: Session = Depends(get_db, scope="function")):
     project = db.query(Project).filter(Project.token == token).first()
     if not project:
         raise HTTPException(status_code=404, detail="unknown token")
@@ -394,6 +394,10 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
 
     active = [dest for dest in project.destinations if dest.enabled]
     all_results = await asyncio.gather(*[_send_dest(d) for d in active], return_exceptions=True)
+    for dest, r in zip(active, all_results):
+        if isinstance(r, BaseException):
+            logger.error("project=%s dest=%s type=%s — send crashed, dropped",
+                         project.name, dest.id, dest.type, exc_info=r)
     results = [r for r in all_results if isinstance(r, dict)]
 
     dead = [r["dest_id"] for r in results if r.get("disable")]
@@ -408,10 +412,11 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
 async def _dispatch_in_background(project_id: int, payload: dict) -> None:
     """Send a webhook's notifications after the response has gone out.
 
-    Runs as a background task, so the request's session is closed by now: open
-    a fresh one and keep it open while the send factories read bot and
-    destination fields (also on retries) and dead destinations get disabled.
-    Nothing reports a failure here any more, so log it.
+    Runs as a background task. The routes close their request session when the
+    handler returns (``scope="function"``), so open a fresh one here and keep it
+    open while the send factories read bot and destination fields (also on
+    retries) and dead destinations get disabled. Nothing reports a failure here
+    any more, so log it.
     """
     db = SessionLocal()
     try:
@@ -426,15 +431,18 @@ async def _dispatch_in_background(project_id: int, payload: dict) -> None:
             return
         await _dispatch(project, payload, db)
     except Exception:
-        db.rollback()
         logger.exception("background dispatch failed for project %s", project_id)
+        try:
+            db.rollback()
+        except Exception:
+            logger.exception("background dispatch: rollback failed for project %s", project_id)
     finally:
         db.close()
 
 
 @router.post("/webhook/coolify/{token}")
 async def receive_coolify_webhook(token: str, request: Request, background_tasks: BackgroundTasks,
-                                  db: Session = Depends(get_db)):
+                                  db: Session = Depends(get_db, scope="function")):
     # Require a configured incoming token. Without one, this central endpoint
     # would accept any token and act as an open relay for anyone who knows the URL.
     if not COOLIFY_INCOMING_TOKEN or token != COOLIFY_INCOMING_TOKEN:

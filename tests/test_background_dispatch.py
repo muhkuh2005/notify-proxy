@@ -11,7 +11,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from app.database import SessionLocal
+from app.database import SessionLocal, engine
 from app.main import app
 from app.models import Bot, Destination, DestinationType, Project
 from app.ratelimit import RateLimitMiddleware
@@ -185,6 +185,69 @@ def test_background_dispatch_skips_a_project_deleted_before_it_ran(caplog):
     with caplog.at_level(logging.WARNING, logger="app.routes.webhook"):
         asyncio.run(webhook._dispatch_in_background(-1, {"status": "finished"}))
     assert "project -1 no longer exists" in caplog.text
+
+
+def test_request_session_is_released_before_the_background_dispatch(db, monkeypatch):
+    p, _ = _ntfy_project(db, "pool")
+    db.close()  # the fixture's own session must not count
+    checked_out: list[int] = []
+
+    async def scenario():
+        hold = asyncio.Event()
+        sent: list = []
+
+        async def slow_send(*args, **kwargs):
+            checked_out.append(engine.pool.checkedout())
+            await hold.wait()
+            sent.append(args)
+            return True
+        monkeypatch.setattr("app.notifiers.ntfy.send", slow_send)
+        await _post(app, f"/webhook/{p.token}", {"status": "finished"}, hold, sent)
+
+    baseline = engine.pool.checkedout()
+    asyncio.run(scenario())
+
+    assert checked_out == [baseline + 1]  # only the background session
+
+
+def test_dispatch_logs_a_destination_that_errors_unexpectedly(db, monkeypatch, caplog):
+    p, d = _ntfy_project(db, "crash")
+
+    def broken(dest):
+        raise RuntimeError("defekt")
+    monkeypatch.setattr(webhook, "_dest_target", broken)
+    project = db.get(Project, p.id)
+
+    with caplog.at_level(logging.ERROR, logger="app.routes.webhook"):
+        results = asyncio.run(webhook._dispatch(project, {"status": "finished"}, db))
+
+    assert results == []
+    assert f"dest={d.id}" in caplog.text
+    assert "defekt" in caplog.text
+
+
+def test_background_dispatch_logs_the_error_even_when_rollback_fails(db, monkeypatch, caplog):
+    p, _ = _ntfy_project(db, "rollback")
+    real_session = webhook.SessionLocal
+
+    def session_with_broken_rollback():
+        s = real_session()
+
+        def broken():
+            raise RuntimeError("rollback kaputt")
+        s.rollback = broken
+        return s
+    monkeypatch.setattr(webhook, "SessionLocal", session_with_broken_rollback)
+
+    async def boom(*a, **k):
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(webhook, "_dispatch", boom)
+
+    with caplog.at_level(logging.ERROR, logger="app.routes.webhook"):
+        asyncio.run(webhook._dispatch_in_background(p.id, {"status": "finished"}))
+
+    assert f"background dispatch failed for project {p.id}" in caplog.text
+    assert "rollback kaputt" in caplog.text
 
 
 def test_background_dispatch_logs_unexpected_errors(db, monkeypatch, caplog):
