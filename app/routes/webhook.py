@@ -398,7 +398,15 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
 
     active = [dest for dest in project.destinations if dest.enabled]
     all_results = await asyncio.gather(*[_send_dest(d) for d in active], return_exceptions=True)
-    results = [r for r in all_results if isinstance(r, dict)]
+    results = []
+    # gather preserves input order, so each result lines up with its destination.
+    for dest, r in zip(active, all_results):
+        if isinstance(r, BaseException):
+            logger.error("project=%s dest=%s type=%s — send raised, not delivered",
+                         project.name, dest.id, dest.type, exc_info=r)
+            # Never expose exception details in the webhook response.
+            r = {"dest_id": dest.id, "type": dest.type, "ok": False, "error": "internal"}
+        results.append(r)
 
     dead = [r["dest_id"] for r in results if r.get("disable")]
     if dead:
