@@ -19,8 +19,9 @@ the [README](../README.md#configuration).
 
 ```mermaid
 flowchart LR
-    dev["Push to main"] --> build
+    dev["Push to main"] --> ci
     subgraph gha["GitHub Actions"]
+        ci["ci: lint, tests, image smoke test"] --> build
         build["build: docker buildx"] --> attest["attest: SBOM and provenance"]
         build --> deploy["deploy: coolify-deploy action"]
     end
@@ -136,7 +137,7 @@ Actions**.
 | `REGISTRY_PASS` | secret | `build` | Required. Password or token for `docker login` to `REGISTRY_URL`. |
 | `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI). Empty: the deploy step logs a warning and succeeds without deploying. |
 | `COOLIFY_TOKEN` | secret | `deploy` | Coolify API token, sent as `Authorization: Bearer` on the trigger and on every status poll. Needs permission to deploy the application and read its deployments. |
-| `RUNNER_LABELS` | variable | all jobs | JSON value for `runs-on`, e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory. A persistent runner keeps the cache between runs. |
+| `RUNNER_LABELS` | variable | `build`, `attest`, `deploy` | JSON value for `runs-on` (the *ci* job uses `ubuntu-latest` from `ci.yml`), e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory. A persistent runner keeps the cache between runs. |
 | `GITHUB_TOKEN` | automatic | `build`, `attest` | Pushes to `ghcr.io` and stores the attestations. Nothing to set; the jobs request `packages: write` (and `id-token`, `attestations`, `artifact-metadata` for `attest`). |
 
 Every job carries `if: github.repository == 'muhkuh2005/notify-proxy'`, so
@@ -147,13 +148,19 @@ repository needs that condition changed.
 
 Trigger: a push to `main` that changes anything other than `*.md` files or
 `.gitignore`, or a manual run (**Actions → Build & Deploy → Run workflow**).
-A newer run on the same branch cancels a running one.
+Runs on the same branch do not cancel each other: a running run finishes,
+and of the runs waiting behind it only the newest is kept (the workflow's
+`concurrency` group with `cancel-in-progress: false`).
 
 > Start manual runs from `main` only. The workflow has no branch check for
 > `workflow_dispatch` and always tags the build as `:main`, so a run started
 > from another branch publishes that branch as `:main` and deploys it.
 
-1. **build** checks out the commit and builds `linux/amd64` with BuildKit,
+1. **ci** calls the reusable workflow `.github/workflows/ci.yml` for exactly
+   this commit: `make lint` and `make test` on Python 3.12 and 3.14, and
+   `make smoke`, which builds the image and checks `/health` and `/admin`.
+   If any of these fails, nothing is built or deployed.
+2. **build** checks out the commit and builds `linux/amd64` with BuildKit,
    passing the commit as `SOURCE_COMMIT` (image label
    `org.opencontainers.image.revision`). It pushes four tags in one go:
    `${REGISTRY_URL}/notify-proxy:<sha>`, `${REGISTRY_URL}/notify-proxy:main`,
@@ -161,10 +168,10 @@ A newer run on the same branch cancels a running one.
    `ghcr.io/muhkuh2005/notify-proxy:main`. `<sha>` is the full 40-character
    commit SHA. All four tags point to the same manifest digest, which the job
    exports.
-2. **attest** (parallel to deploy) generates a CycloneDX SBOM for the GHCR
+3. **attest** (parallel to deploy) generates a CycloneDX SBOM for the GHCR
    image and pushes signed build-provenance and SBOM attestations. A failure
    here does not block the deploy.
-3. **deploy** runs the `coolify-deploy` composite action:
+4. **deploy** runs the `coolify-deploy` composite action:
    1. `POST` to `COOLIFY_NOTIFY_PROXY_WEBHOOK` with the bearer token
       (redirects keep the `POST`; Coolify 4.2.0 rejects `GET` there).
    2. Reads the `deployment_uuid` from the response; no UUID fails the job.
@@ -172,7 +179,7 @@ A newer run on the same branch cancels a running one.
       `finished` passes the job; `failed`, `failed-with-errors`, `error`,
       `cancelled` and `cancelled-by-user` fail it. Note that the job's
       `timeout-minutes: 10` ends it before the action's own 12-minute limit.
-4. Coolify runs the compose deployment: it pulls `NOTIFY_PROXY_IMAGE` again
+5. Coolify runs the compose deployment: it pulls `NOTIFY_PROXY_IMAGE` again
    (`pull_policy: always`) and replaces the container. The data volume stays.
 
 The deploy job does not pass an image tag to Coolify. What runs afterwards is
@@ -183,8 +190,9 @@ whatever `NOTIFY_PROXY_IMAGE` points to at that moment.
 Every completed build is kept under its commit SHA and can be deployed again
 without rebuilding. Only commits that a *Build & Deploy* run built have an
 image: not commits on PR branches (only the merge commit is built), not
-docs-only pushes, not intermediate commits of a multi-commit push, and not
-runs cancelled by a newer one. GHCR tags exist only for builds from merge commit
+docs-only pushes, not intermediate commits of a multi-commit push, not
+commits whose waiting run was replaced by a newer one, and not commits that
+failed the *ci* job. GHCR tags exist only for builds from merge commit
 `fd081a4` on; attestations exist only where the *attest* job succeeded.
 
 1. Take the full commit SHA from a successful *Build & Deploy* run (its
