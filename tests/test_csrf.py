@@ -214,9 +214,11 @@ def test_port_mismatch_or_empty_host_is_cross_site(override_settings, host, orig
         auth.reject_cross_site(SimpleNamespace(method="POST", headers={"host": host, "origin": origin}))
 
 
-def test_rejection_is_logged_with_the_values_that_decided_it(caplog):
+def test_rejection_is_logged_with_the_values_that_decided_it(caplog, override_settings):
+    override_settings(base_url="")
     with caplog.at_level("WARNING", logger="app.auth"), pytest.raises(HTTPException):
         auth.reject_cross_site(_behind_proxy("http://evil.lan"))
-    assert "http://evil.lan" in caplog.text
-    assert "app:8000" in caplog.text
-    assert "BASE_URL" in caplog.text
+    (record,) = [r for r in caplog.records if r.name == "app.auth"]
+    # (Sec-Fetch-Site, Origin, Host, BASE_URL set)
+    assert record.args == ("", "http://evil.lan", "app:8000", False)
+    assert "set BASE_URL" in record.msg
