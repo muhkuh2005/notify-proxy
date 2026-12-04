@@ -166,8 +166,8 @@ def clean_hits():
     ratelimit._hits.clear()
 
 
-def test_ratelimit_login_bucket_covers_login_and_oauth_paths(clean_hits, monkeypatch):
-    monkeypatch.setattr(ratelimit, "LOGIN_LIMIT", 2)
+def test_ratelimit_login_bucket_covers_login_and_oauth_paths(clean_hits, override_settings):
+    override_settings(ratelimit_login_per_min=2)
 
     async def ep(request):
         return PlainTextResponse("ok")
