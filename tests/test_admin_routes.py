@@ -8,9 +8,8 @@ CRITICAL PATTERN (see tests/test_authz.py): the `db` fixture overrides
 Without this, the test session and the request session deadlock SQLite
 ("database is locked"). Every test that touches the DB depends on `db`.
 """
-from fastapi.testclient import TestClient
-
 import pytest
+from fastapi.testclient import TestClient
 
 from app.database import SessionLocal, get_db
 from app.main import app

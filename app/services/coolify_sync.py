@@ -37,7 +37,7 @@ async def _build_env_project_map(client: httpx.AsyncClient) -> dict[int, str]:
             headers={"Authorization": f"Bearer {COOLIFY_TOKEN}"},
             timeout=10,
         )
-        if detail_resp.status_code != 200:
+        if detail_resp.status_code != httpx.codes.OK:
             logger.warning("coolify project detail failed: uuid=%s status=%s", p.get('uuid'), detail_resp.status_code)
             continue
         detail = detail_resp.json()

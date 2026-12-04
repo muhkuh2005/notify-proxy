@@ -29,7 +29,7 @@ Run `make help` for all targets. Without `make`, the commands are in the
 ## Checks
 
 ```bash
-make lint   # ruff check (pyflakes rules)
+make lint   # ruff check (rules in pyproject.toml)
 make test   # pytest with the 99 % coverage gate (lines and branches)
 make smoke  # build the Docker image, start it and check /health and /admin
 ```

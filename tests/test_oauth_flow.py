@@ -19,9 +19,9 @@ import pytest
 # Importing app.main triggers Base.metadata.create_all against the (unique) db.
 import app.main  # noqa: F401  (side effect: create tables)
 from app import auth
-from app.routes import auth as auth_routes
 from app.database import SessionLocal
 from app.models import User
+from app.routes import auth as auth_routes
 
 
 # ── Fakes ────────────────────────────────────────────────────────────────────

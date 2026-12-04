@@ -18,14 +18,18 @@ logging.basicConfig(
 )
 
 
+# uvicorn access-log records carry (client, method, path, http_version, status).
+_ACCESS_LOG_PATH_ARG = 2
+
+
 class _SuppressHealthAccessLog(logging.Filter):
     """Drop uvicorn access-log lines for the /health probe (Coolify hits it
     every few seconds and drowns out real requests)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3:
-            return str(args[2]) != "/health"
+        if isinstance(args, tuple) and len(args) > _ACCESS_LOG_PATH_ARG:
+            return str(args[_ACCESS_LOG_PATH_ARG]) != "/health"
         return True
 
 

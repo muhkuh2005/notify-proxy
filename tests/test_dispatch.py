@@ -43,20 +43,26 @@ def clean(db):
 
 def _bot(db, name):
     b = Bot(name=name, type=DestinationType.ntfy, ntfy_url="https://n")
-    db.add(b); db.commit(); db.refresh(b)
+    db.add(b)
+    db.commit()
+    db.refresh(b)
     return b
 
 
 def _project(db, name, fm=FilterMode.all, **kw):
     p = Project(name=name, filter_mode=fm, **kw)
-    db.add(p); db.commit(); db.refresh(p)
+    db.add(p)
+    db.commit()
+    db.refresh(p)
     return p
 
 
 def _dest(db, p, b, enabled=True, fm=None):
     d = Destination(project_id=p.id, bot_id=b.id, type=DestinationType.ntfy,
                     ntfy_topic="t", enabled=enabled, filter_mode=fm)
-    db.add(d); db.commit(); db.refresh(d)
+    db.add(d)
+    db.commit()
+    db.refresh(d)
     return d
 
 
@@ -72,26 +78,31 @@ ERROR = {"status": "failed"}
 
 # ── Filter modes ────────────────────────────────────────────────────────────
 def test_dispatch_all_sends_to_all_enabled(db):
-    p = _project(db, "d-all"); b = _bot(db, "d-all-b")
-    _dest(db, p, b); _dest(db, p, b)
+    p = _project(db, "d-all")
+    b = _bot(db, "d-all-b")
+    _dest(db, p, b)
+    _dest(db, p, b)
     assert len(_run(p.id, CLEAN, db)) == 2
 
 
 def test_dispatch_errors_only_filters_clean(db):
-    p = _project(db, "d-eo", fm=FilterMode.errors_only); b = _bot(db, "d-eo-b")
+    p = _project(db, "d-eo", fm=FilterMode.errors_only)
+    b = _bot(db, "d-eo-b")
     _dest(db, p, b)
     assert _run(p.id, CLEAN, db) == []
     assert len(_run(p.id, ERROR, db)) == 1
 
 
 def test_dispatch_off_skips_everything(db):
-    p = _project(db, "d-off", fm=FilterMode.off); b = _bot(db, "d-off-b")
+    p = _project(db, "d-off", fm=FilterMode.off)
+    b = _bot(db, "d-off-b")
     _dest(db, p, b)
     assert _run(p.id, ERROR, db) == []
 
 
 def test_dispatch_destination_override_beats_project(db):
-    p = _project(db, "d-ov", fm=FilterMode.all); b = _bot(db, "d-ov-b")
+    p = _project(db, "d-ov", fm=FilterMode.all)
+    b = _bot(db, "d-ov-b")
     d_off = _dest(db, p, b, fm=FilterMode.off)
     d_on = _dest(db, p, b, fm=None)  # inherits project 'all'
     ids = {r["dest_id"] for r in _run(p.id, CLEAN, db)}
@@ -99,7 +110,8 @@ def test_dispatch_destination_override_beats_project(db):
 
 
 def test_dispatch_disabled_destination_ignored(db):
-    p = _project(db, "d-dis"); b = _bot(db, "d-dis-b")
+    p = _project(db, "d-dis")
+    b = _bot(db, "d-dis-b")
     _dest(db, p, b, enabled=False)
     assert _run(p.id, CLEAN, db) == []
 
@@ -111,7 +123,8 @@ def test_dispatch_ntfy_auto_priority_tags_click(db, monkeypatch):
         calls.append(k)
         return True
     monkeypatch.setattr("app.notifiers.ntfy.send", rec)
-    p = _project(db, "d-prio"); b = _bot(db, "d-prio-b")
+    p = _project(db, "d-prio")
+    b = _bot(db, "d-prio-b")
     _dest(db, p, b)
     _run(p.id, {"status": "failed", "application_url": "https://app"}, db)
     assert calls[-1]["priority"] == 4 and calls[-1]["tags"] == ["rotating_light"]
@@ -128,7 +141,8 @@ def test_dispatch_ntfy_priority_override(db, monkeypatch):
         calls.append(k)
         return True
     monkeypatch.setattr("app.notifiers.ntfy.send", rec)
-    p = _project(db, "d-ovr"); b = _bot(db, "d-ovr-b")
+    p = _project(db, "d-ovr")
+    b = _bot(db, "d-ovr-b")
     db.add(Destination(project_id=p.id, bot_id=b.id, type=DestinationType.ntfy,
                        ntfy_topic="t", ntfy_priority=5))
     db.commit()
@@ -141,8 +155,11 @@ def test_dispatch_slack_discord_email(db):
     slack_bot = Bot(name="d-slack", type=DestinationType.slack, ntfy_url=None, slack_url="https://hooks.slack/x")
     disc_bot = Bot(name="d-disc", type=DestinationType.discord, discord_url="https://discord/x")
     mail_bot = Bot(name="d-mail", type=DestinationType.email, smtp_host="smtp.x", smtp_from="a@x")
-    db.add_all([slack_bot, disc_bot, mail_bot]); db.commit()
-    db.refresh(slack_bot); db.refresh(disc_bot); db.refresh(mail_bot)
+    db.add_all([slack_bot, disc_bot, mail_bot])
+    db.commit()
+    db.refresh(slack_bot)
+    db.refresh(disc_bot)
+    db.refresh(mail_bot)
     db.add(Destination(project_id=p.id, bot_id=slack_bot.id, type=DestinationType.slack))
     db.add(Destination(project_id=p.id, bot_id=disc_bot.id, type=DestinationType.discord))
     db.add(Destination(project_id=p.id, bot_id=mail_bot.id, type=DestinationType.email, email_to="to@x"))
@@ -212,14 +229,16 @@ def test_coolify_routes_by_server_uuid(db):
 
 
 def test_coolify_falls_back_to_default(db):
-    db.query(Project).update({Project.is_default: False}); db.commit()
+    db.query(Project).update({Project.is_default: False})
+    db.commit()
     _project(db, "cf-default", is_default=True)
     body = _post_coolify({"application_uuid": "NOPE", "status": "finished"}).json()
     assert body["routed"] and body["project"] == "cf-default"
 
 
 def test_coolify_no_match_no_default_dropped(db):
-    db.query(Project).update({Project.is_default: False}); db.commit()
+    db.query(Project).update({Project.is_default: False})
+    db.commit()
     body = _post_coolify({"application_uuid": "NOPE-2", "status": "finished"}).json()
     assert body["routed"] is False
 
@@ -239,10 +258,14 @@ def test_dispatch_disables_dest_on_permanent_error(db, monkeypatch):
 
     p = _project(db, "d-perm")
     b = Bot(name="d-perm-b", type=DestinationType.telegram, telegram_bot_token="t")
-    db.add(b); db.commit(); db.refresh(b)
+    db.add(b)
+    db.commit()
+    db.refresh(b)
     d = Destination(project_id=p.id, bot_id=b.id, type=DestinationType.telegram,
                     telegram_chat_id="123", enabled=True)
-    db.add(d); db.commit(); db.refresh(d)
+    db.add(d)
+    db.commit()
+    db.refresh(d)
 
     res = _run(p.id, CLEAN, db)
     assert res and res[0]["disable"] is True
@@ -258,10 +281,14 @@ def test_dispatch_transient_error_keeps_dest_enabled(db, monkeypatch):
 
     p = _project(db, "d-trans")
     b = Bot(name="d-trans-b", type=DestinationType.telegram, telegram_bot_token="t")
-    db.add(b); db.commit(); db.refresh(b)
+    db.add(b)
+    db.commit()
+    db.refresh(b)
     d = Destination(project_id=p.id, bot_id=b.id, type=DestinationType.telegram,
                     telegram_chat_id="123", enabled=True)
-    db.add(d); db.commit(); db.refresh(d)
+    db.add(d)
+    db.commit()
+    db.refresh(d)
 
     _run(p.id, CLEAN, db)
     db.expire_all()
@@ -335,14 +362,16 @@ BACKUP = {"event": "backup_failed"}
 
 
 def test_event_filter_all_passes_everything(db):
-    p = _project(db, "ef-all"); b = _bot(db, "ef-all-b")  # event_filter defaults 'all'
+    p = _project(db, "ef-all")
+    b = _bot(db, "ef-all-b")  # event_filter defaults 'all'
     _dest(db, p, b)
     assert len(_run(p.id, TASK, db)) == 1
     assert len(_run(p.id, DEPLOY, db)) == 1
 
 
 def test_event_filter_no_scheduled_drops_tasks(db):
-    p = _project(db, "ef-nosched", event_filter="deployment,server"); b = _bot(db, "ef-ns-b")
+    p = _project(db, "ef-nosched", event_filter="deployment,server")
+    b = _bot(db, "ef-ns-b")
     _dest(db, p, b)
     assert _run(p.id, TASK, db) == []          # scheduled_task dropped
     assert len(_run(p.id, DEPLOY, db)) == 1     # deployment passes
@@ -350,7 +379,8 @@ def test_event_filter_no_scheduled_drops_tasks(db):
 
 
 def test_event_filter_deployments_only(db):
-    p = _project(db, "ef-deponly", event_filter="deployment"); b = _bot(db, "ef-do-b")
+    p = _project(db, "ef-deponly", event_filter="deployment")
+    b = _bot(db, "ef-do-b")
     _dest(db, p, b)
     assert len(_run(p.id, DEPLOY, db)) == 1
     assert _run(p.id, TASK, db) == []
@@ -358,13 +388,16 @@ def test_event_filter_deployments_only(db):
 
 
 def test_event_filter_unknown_category_never_dropped(db):
-    p = _project(db, "ef-unk", event_filter="deployment"); b = _bot(db, "ef-unk-b")
+    p = _project(db, "ef-unk", event_filter="deployment")
+    b = _bot(db, "ef-unk-b")
     _dest(db, p, b)
     assert len(_run(p.id, {"status": "finished"}, db)) == 1  # 'other' passes fail-open
 
 
 def test_event_filter_dest_override_beats_project(db):
-    p = _project(db, "ef-ov", event_filter="deployment"); b = _bot(db, "ef-ov-b")
+    p = _project(db, "ef-ov", event_filter="deployment")
+    b = _bot(db, "ef-ov-b")
     d = _dest(db, p, b)
-    d.event_filter = "all"; db.commit()
+    d.event_filter = "all"
+    db.commit()
     assert len(_run(p.id, TASK, db)) == 1  # dest override re-allows tasks

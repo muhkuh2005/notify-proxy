@@ -29,7 +29,8 @@ def test_bot_token_is_ciphertext_in_db(monkeypatch):
     db = SessionLocal()
     try:
         bot = Bot(name="enc-bot", type=DestinationType.telegram, telegram_bot_token="1234:SECRET")
-        db.add(bot); db.commit()
+        db.add(bot)
+        db.commit()
         bid = bot.id
         db.expire_all()
         # ORM read transparently decrypts
