@@ -19,21 +19,21 @@ the [README](../README.md#configuration).
 
 ```mermaid
 flowchart LR
-    dev[Push to main] --> build
-    subgraph GitHub Actions
-        build[build: docker buildx] --> attest[attest: SBOM + provenance]
-        build --> deploy[deploy: coolify-deploy action]
+    dev["Push to main"] --> build
+    subgraph gha["GitHub Actions"]
+        build["build: docker buildx"] --> attest["attest: SBOM and provenance"]
+        build --> deploy["deploy: coolify-deploy action"]
     end
-    build -- ":SHA and :main" --> reg[(REGISTRY_URL/notify-proxy)]
-    build -- ":SHA and :main" --> ghcr[(ghcr.io/muhkuh2005/notify-proxy)]
+    build -- ":SHA and :main" --> reg[("REGISTRY_URL/notify-proxy")]
+    build -- ":SHA and :main" --> ghcr[("ghcr.io/muhkuh2005/notify-proxy")]
     attest -- attestations --> ghcr
-    deploy -- "POST deploy webhook" --> coolify[Coolify API]
+    deploy -- "POST deploy webhook" --> coolify["Coolify API"]
     deploy -- "poll /api/v1/deployments/UUID" --> coolify
-    coolify -- "compose up, pull NOTIFY_PROXY_IMAGE" --> app[notify-proxy container]
+    coolify -- "compose up, pull NOTIFY_PROXY_IMAGE" --> app["notify-proxy container"]
     reg -.-> app
     ghcr -.-> app
-    traefik[Coolify proxy / Traefik] -- "network coolify, port 8000" --> app
-    app --- vol[(volume data -> /data)]
+    traefik["Coolify proxy / Traefik"] -- "network coolify, port 8000" --> app
+    app --- vol[("volume data, mounted at /data")]
     coolify -- "notification webhook" --> traefik
 ```
 
@@ -64,7 +64,7 @@ flowchart LR
 
 2. **Image.** Set `NOTIFY_PROXY_IMAGE` in the application's environment
    variables (**set in Coolify UI**). Without it the compose file falls back to
-   `ghcr.io/your-org/notify-proxy:main`, which does not exist. The pipeline
+   the placeholder `ghcr.io/your-org/notify-proxy:main`. The pipeline
    pushes to two registries, pick one:
    - `ghcr.io/muhkuh2005/notify-proxy:main` (the public mirror with signed
      attestations, see [Prebuilt image](../README.md#prebuilt-image)), or
@@ -95,10 +95,11 @@ flowchart LR
 
    > `TOKEN_ENCRYPTION_KEY` (encrypts bot tokens, webhook URLs and SMTP
    > passwords at rest) and the `PROXY_AUTH_*_HEADER` / `OIDC_AUTHENTIK_SCOPE`
-   > variables are read by the app but are **not** listed under `environment:`
-   > in `docker-compose.yaml`, and the service has no `env_file`. The container
-   > receives only the listed variables, so setting these in Coolify UI has no
-   > effect until the compose file lists them.
+   > variables are read by the app but are not listed under `environment:`
+   > in `docker-compose.yaml`, and the service has no `env_file`. Whether a
+   > variable set only in Coolify UI still reaches the container depends on
+   > Coolify, not on this repository. Check with `docker exec <container> env`
+   > before relying on it.
 
 5. **First deploy.** Deploy once from Coolify UI, then open
    `https://<domain>/health`; it answers `{"status":"ok"}`.
@@ -133,9 +134,9 @@ Actions**.
 | `REGISTRY_URL` | secret | `build` | Required, even if Coolify pulls from GHCR: the build always logs in to this registry and pushes to it. Host (and optional path) of the private registry. The image is pushed as `${REGISTRY_URL}/notify-proxy:<sha>` and `:main`. |
 | `REGISTRY_USER` | secret | `build` | Required. User for `docker login` to `REGISTRY_URL`. |
 | `REGISTRY_PASS` | secret | `build` | Required. Password or token for `docker login` to `REGISTRY_URL`. |
-| `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI under the application's webhook settings). Empty: the deploy step logs a warning and succeeds without deploying. |
+| `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI). Empty: the deploy step logs a warning and succeeds without deploying. |
 | `COOLIFY_TOKEN` | secret | `deploy` | Coolify API token, sent as `Authorization: Bearer` on the trigger and on every status poll. Needs permission to deploy the application and read its deployments. |
-| `RUNNER_LABELS` | variable | all jobs | JSON value for `runs-on`, e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory; a persistent self-hosted runner also keeps the cache between runs. On GitHub-hosted runners `/var/cache` normally belongs to root (not verified for this workflow). |
+| `RUNNER_LABELS` | variable | all jobs | JSON value for `runs-on`, e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory. A persistent runner keeps the cache between runs. |
 | `GITHUB_TOKEN` | automatic | `build`, `attest` | Pushes to `ghcr.io` and stores the attestations. Nothing to set; the jobs request `packages: write` (and `id-token`, `attestations`, `artifact-metadata` for `attest`). |
 
 Every job carries `if: github.repository == 'muhkuh2005/notify-proxy'`, so
@@ -183,8 +184,8 @@ Every completed build is kept under its commit SHA and can be deployed again
 without rebuilding. Only commits that a *Build & Deploy* run built have an
 image: not commits on PR branches (only the merge commit is built), not
 docs-only pushes, not intermediate commits of a multi-commit push, and not
-runs cancelled by a newer one. GHCR tags exist only for builds from commit
-`44972ce` on; attestations exist only where the *attest* job succeeded.
+runs cancelled by a newer one. GHCR tags exist only for builds from merge commit
+`fd081a4` on; attestations exist only where the *attest* job succeeded.
 
 1. Take the full commit SHA from a successful *Build & Deploy* run (its
    *build* log prints `Pushed .../notify-proxy:<sha>`). Optionally verify
@@ -281,8 +282,8 @@ before enabling it.
 
 All state is in the `data` volume at `/data`: the SQLite database
 `notify-proxy.db` with projects, bots, destinations, users and the audit log.
-The volume's actual name on the server is chosen by Coolify; look it up in
-Coolify UI under the application's storages.
+The volume's actual name on the server is chosen by Coolify and shown in
+Coolify UI.
 
 Back up regularly and before every rollback. The database runs in WAL mode,
 so do not copy `notify-proxy.db` alone while the app runs. Take a consistent
