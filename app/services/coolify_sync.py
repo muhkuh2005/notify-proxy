@@ -69,8 +69,11 @@ async def _fetch_inventory() -> tuple[list[dict], list[dict], dict[int, str]]:
     return apps, servers, env_project_map
 
 
-def _resource_identity(resource: dict) -> tuple[str, str]:
-    """Returns (uuid, name) of a Coolify resource; the uuid stands in for a missing name."""
+def _resource_identity(resource: dict) -> tuple[str | int, str | int]:
+    """Returns (uuid, name) of a Coolify resource; the uuid stands in for a missing name.
+
+    Without a ``uuid`` the numeric ``id`` is used as-is.
+    """
     uuid = resource.get("uuid") or resource.get("id", "")
     return uuid, resource.get("name") or uuid
 
