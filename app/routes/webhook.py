@@ -103,11 +103,14 @@ def _camel_to_words(s: str) -> str:
 
 _COMMIT_KEYS = ("commit_sha", "git_commit_sha", "commit", "sha", "revision", "version", "tag")
 
+# Hex-only values at least this long are treated as commit SHAs and shortened.
+_SHA_MIN_LEN = 12
+
 
 def _short_commit(value: str) -> str:
     """Shorten a long hex SHA to 8 chars; leave tags/versions untouched."""
     s = str(value).strip()
-    if len(s) >= 12 and all(c in "0123456789abcdefABCDEF" for c in s):
+    if len(s) >= _SHA_MIN_LEN and all(c in "0123456789abcdefABCDEF" for c in s):
         return s[:8]
     return s
 
@@ -147,7 +150,9 @@ async def _resolve_version(payload: dict[str, Any]) -> tuple[str, bool] | None:
     return None
 
 
-def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = None, fallback_name: str = "") -> tuple[str, str]:
+def _format_message(
+    payload: dict[str, Any], version: tuple[str, bool] | None = None, fallback_name: str = "",
+) -> tuple[str, str]:
     """Return (title, body) from a Coolify webhook payload.
 
     ``version`` is an already-resolved ``(text, is_commit)`` pair (see

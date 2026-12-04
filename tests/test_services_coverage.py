@@ -7,7 +7,7 @@ as in tests/test_coolify_sync.py.
 """
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -30,7 +30,7 @@ def _run(coro):
 @pytest.fixture
 def clock(monkeypatch):
     """Controllable now_utc for verification; _pending is cleared around each test."""
-    state = {"now": datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)}
+    state = {"now": datetime(2026, 1, 1, 12, 0, tzinfo=UTC)}
     monkeypatch.setattr(verification, "now_utc", lambda: state["now"])
     verification._pending.clear()
     yield state
