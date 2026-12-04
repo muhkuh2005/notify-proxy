@@ -335,6 +335,9 @@ def test_hostile_payload_reaches_every_channel_readably(db, sent):
     (sl_args, _), = sent["slack"]
     (dc_args, _), = sent["discord"]
     (em_args, _), = sent["email"]
-    for text in (nt_args[3], mm_args[3], sl_args[1], dc_args[1], em_args[8]):
+    for text in (nt_args[3], mm_args[3], dc_args[1], em_args[8]):
         assert text.endswith(plain)
         assert "&lt;" not in text and "&amp;" not in text
+    # Slack is the exception: it requires &, < and > as entities and renders
+    # them as the original characters.
+    assert sl_args[1].endswith("\nBuild error: exit code &lt; 0 &amp; retry")

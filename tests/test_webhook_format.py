@@ -264,6 +264,46 @@ class TestHtmlEscaping:
         assert _to_markdown(body).endswith("\na &lt; b")
 
 
+class TestSlackText:
+    def test_slack_control_characters_stay_escaped(self):
+        # Slack reads raw <!channel>, <@U1> and <url|label> as mentions and
+        # links; it wants &, < and > as entities and shows them decoded.
+        _, body = _format_message({
+            "status": "failed", "application_name": "api",
+            "message": "<!channel> broke <@U1> <https://evil.example|https://ok.example> & more",
+        })
+        text = _to_slack(body)
+        assert "<" not in text and ">" not in text
+        assert text.endswith(
+            "\n&lt;!channel&gt; broke &lt;@U1&gt; "
+            "&lt;https://evil.example|https://ok.example&gt; &amp; more"
+        )
+
+    def test_slack_keeps_mrkdwn_structure(self):
+        _, body = _format_message({"status": "failed", "application_name": "api"})
+        assert _to_slack(body) == "*api*  ❌ `failed`"
+
+    def test_slack_link_is_not_escaped_twice(self):
+        url = "https://x.example/?a=1&b=2"
+        _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+        esc = "https://x.example/?a=1&amp;b=2"
+        assert _to_slack(body).endswith(f"\nURL: <{esc}|{esc}>")
+
+    def test_slack_unsafe_or_odd_url_is_text(self):
+        for url in ("javascript:alert(1)", 'https://x.example/"<!channel>'):
+            _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+            text = _to_slack(body)
+            assert "<!channel>" not in text
+            assert text.count("<") == 0
+
+    def test_slack_nul_in_payload_is_not_a_placeholder(self):
+        _, body = _format_message({
+            "status": "success", "application_name": "x",
+            "deployment_url": "https://x.example", "message": "\x000\x00",
+        })
+        assert _to_slack(body).endswith("\n0")
+
+
 class TestFormatMessage:
     def test_application_event(self):
         title, body = _format_message(

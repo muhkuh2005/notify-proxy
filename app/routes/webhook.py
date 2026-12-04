@@ -171,7 +171,6 @@ def _classify(payload: dict[str, Any]) -> str:
 
 
 def _camel_to_words(s: str) -> str:
-    import re
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", s)
 
 
@@ -230,7 +229,8 @@ def _esc(value: Any) -> str:
 
 
 # Schemes allowed in an <a href>. A value without a scheme (bare host/path) is
-# linked as before; anything else (javascript:, data:, ...) is shown as text.
+# linked as before; anything else (javascript:, data:, ..., and a bare
+# "host:port", which parses as a scheme) is shown as text.
 _SAFE_URL_SCHEMES = {"", "http", "https"}
 
 
@@ -238,8 +238,9 @@ def _link(url: Any) -> str:
     """Render a payload URL as an escaped link, or as escaped text when its
     scheme is not safe to put into an href."""
     text = str(url)
-    # Browsers ignore ASCII control characters and spaces inside a scheme
-    # ("java\tscript:"), so drop them before deciding.
+    # Browsers drop tab/CR/LF anywhere and trim leading controls/spaces
+    # ("java\tscript:"); removing every control character and space is
+    # stricter than that and therefore safe.
     try:
         scheme = urlsplit(re.sub(r"[\x00-\x20]", "", text)).scheme.lower()
     except ValueError:
@@ -371,7 +372,7 @@ def _strip_html(text: str) -> str:
 
 
 def _to_markdown(text: str) -> str:
-    """Convert the internal HTML body to Markdown (ntfy, Mattermost, Slack, Discord)."""
+    """Convert the internal HTML body to Markdown (ntfy, Mattermost, Discord; Slack via _to_slack)."""
     text = text.replace("<b>", "**").replace("</b>", "**")
     text = text.replace("<code>", "`").replace("</code>", "`")
     text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"[\2](\1)", text)
@@ -379,26 +380,30 @@ def _to_markdown(text: str) -> str:
 
 
 def _to_slack(text: str) -> str:
-    """Convert the internal HTML-ish body to Slack mrkdwn.
+    """Convert the internal HTML body to Slack mrkdwn.
 
     Slack renders ``*bold*`` and ``<url|text>``; it shows Markdown's ``**x**``
-    and ``[x](url)`` literally. Links become placeholders while leftover tags
-    are stripped (same order as :func:`_to_markdown`), so the ``<url|text>``
-    output survives. Only plain http(s) URLs become links: anything else could
-    form a Slack control sequence such as ``<!channel>`` and is sent as text.
+    and ``[x](url)`` literally. Payload values in the body are already
+    HTML-escaped, and ``&amp;``/``&lt;``/``&gt;`` is exactly the escaping Slack
+    requires, so they stay escaped: a payload ``<!channel>``, ``<@U…>`` or
+    ``<#C…>`` is shown as text, never parsed as a mention. Links become
+    placeholders while the tags are converted, so the generated ``<url|text>``
+    is not escaped again. Only plain http(s) URLs become links; anything else
+    is sent as its (escaped) label.
     """
-    import re
     links: list[str] = []
 
-    def _link(m: re.Match) -> str:
-        url, label = m.group(1), m.group(2)
+    def _slack_link(m: re.Match) -> str:
+        url, label = html.unescape(m.group(1)), m.group(2)
         if re.fullmatch(r"https?://[^\s|<>]+", url):
-            links.append(f"<{url}|{label.replace('>', '&gt;')}>")
+            # The label is escaped already; ">" covers a body built by hand.
+            links.append(f"<{html.escape(url, quote=False)}|{label.replace('>', '&gt;')}>")
         else:
             links.append(label)
         return f"\x00{len(links) - 1}\x00"
 
-    text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', _link, text)
+    # NUL from a payload value must not be read as a placeholder.
+    text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', _slack_link, text.replace("\x00", ""))
     text = text.replace("<b>", "*").replace("</b>", "*")
     text = text.replace("<code>", "`").replace("</code>", "`")
     text = re.sub(r"<[^>]+>", "", text)
