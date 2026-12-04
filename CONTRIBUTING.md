@@ -9,7 +9,7 @@ Debian/Ubuntu also `python3-venv` (`sudo apt install python3-venv`). If
 `python3` is older than 3.12, pick the interpreter: `make install
 VENV_PYTHON=python3.12`. No other
 services: the app uses a local SQLite file. Docker is only needed for
-`make build`.
+`make build` and `make smoke`.
 
 ```bash
 make install   # python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
@@ -31,10 +31,12 @@ Run `make help` for all targets. Without `make`, the commands are in the
 ```bash
 make lint   # ruff check (pyflakes rules)
 make test   # pytest with the 99 % coverage gate (lines and branches)
+make smoke  # build the Docker image, start it and check /health and /admin
 ```
 
-CI runs exactly these two targets on every pull request. Nothing runs on
-commit; run both before you push.
+CI runs exactly these three targets on every pull request. Nothing runs on
+commit; run `make lint` and `make test` before you push, and `make smoke`
+when you change the Dockerfile or the dependencies.
 
 ## Pull requests
 
