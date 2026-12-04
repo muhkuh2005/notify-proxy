@@ -10,7 +10,13 @@ from app.routes.webhook import (
     _resolve_version,
     _short_commit,
     _strip_html,
+    _to_slack,
 )
+
+
+def test_to_slack_converts_to_mrkdwn():
+    html = '<b>Title</b> <i>x</i> <code>c</code> <a href="https://e.example">link</a>'
+    assert _to_slack(html) == "*Title* x `c` <https://e.example|link>"
 
 
 class TestClassify:

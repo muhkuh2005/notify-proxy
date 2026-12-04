@@ -290,6 +290,20 @@ def test_mattermost_posts_markdown(send, name):
     assert not HTML_TAG.search(msg)
 
 
+# ── Slack: mrkdwn text ──────────────────────────────────────────────────────
+@pytest.mark.parametrize("name", COOLIFY_EVENTS)
+def test_slack_sends_mrkdwn(send, name):
+    exp = EXPECTED[name]
+    text = send(name)["slack"]["json"]["text"]
+    _common_text(text, exp)
+    # Slack mrkdwn: *bold* and <url|text>; it renders **x** and [x](url) literally.
+    assert f"*{exp['name']}*" in text
+    assert "**" not in text
+    assert f"<{exp['link']}|" in text
+    assert f"]({exp['link']})" not in text
+    assert not re.search(r"</?(b|code|a)\b", text)
+
+
 # ── Discord: Markdown content, never empty, at most 2000 chars ──────────────
 @pytest.mark.parametrize("name", COOLIFY_EVENTS)
 def test_discord_sends_bounded_markdown(send, name):
@@ -345,6 +359,9 @@ def test_generic_webhook_all_channels(send):
     assert ntfy["title"] == exp["title"]
     assert ntfy["priority"] == 3 and ntfy["click"] == exp["click"]
     assert "**billing-worker**" in captured["mattermost"]["json"]["message"]
+    assert "*billing-worker*" in captured["slack"]["json"]["text"]
+    assert "**" not in captured["slack"]["json"]["text"]
+    assert f"<{exp['link']}|" in captured["slack"]["json"]["text"]
     assert "**billing-worker**" in captured["discord"]["json"]["content"]
     assert captured["email"]["Subject"] == exp["title"]
     for channel in ("mattermost", "discord"):

@@ -272,6 +272,20 @@ def _to_markdown(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text)
 
 
+def _to_slack(text: str) -> str:
+    """Convert the internal HTML-ish body to Slack mrkdwn.
+
+    Slack renders ``*bold*`` and ``<url|text>``; it shows Markdown's ``**x**``
+    and ``[x](url)`` literally. Unknown tags are dropped before the links are
+    built, so the ``<url|text>`` output survives.
+    """
+    import re
+    text = re.sub(r"<(?!/?(?:b|code|a)\b)[^>]+>", "", text)
+    text = text.replace("<b>", "*").replace("</b>", "*")
+    text = text.replace("<code>", "`").replace("</code>", "`")
+    return re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"<\1|\2>", text)
+
+
 _RETRY_ATTEMPTS = max(1, int(os.environ.get("NOTIFY_RETRY_ATTEMPTS", "3")))
 
 
@@ -373,7 +387,7 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
                 )
         elif bot and dest.type == DestinationType.slack:
             if bot.slack_url:
-                factory = lambda: slack.send(bot.slack_url, _to_markdown(body))
+                factory = lambda: slack.send(bot.slack_url, _to_slack(body))
         elif bot and dest.type == DestinationType.discord:
             if bot.discord_url:
                 factory = lambda: discord.send(bot.discord_url, _to_markdown(body))
