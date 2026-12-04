@@ -1,6 +1,8 @@
 """Unit tests for the pure formatting/classification helpers in webhook.py."""
 import asyncio
 
+import pytest
+
 from app.routes.webhook import (
     _camel_to_words,
     _classify,
@@ -10,6 +12,7 @@ from app.routes.webhook import (
     _resolve_version,
     _short_commit,
     _strip_html,
+    _to_markdown,
     _to_slack,
 )
 
@@ -161,6 +164,156 @@ class TestStripHtml:
     def test_strips_tags_and_keeps_link_text(self):
         html = '<b>Title</b> <code>status</code> <a href="http://x">link</a>'
         assert _strip_html(html) == "Title status link"
+
+
+class TestHtmlEscaping:
+    """Payload values land in a Telegram ``parse_mode: HTML`` body, so every
+    one of them must be escaped; the plain-text and Markdown channels must get
+    the original characters back, never entities."""
+
+    HOSTILE = {
+        "event": "deployment_failed",
+        "application_name": 'api <v2> & "beta"',
+        "project": "shop & co",
+        "environment": "prod<1>",
+        "message": "Build error: exit code < 0 & retry",
+        "deployment_url": 'https://coolify.example/d?a=1&b="x"onclick=\'y\'',
+    }
+
+    def test_app_event_body_escapes_every_payload_value(self):
+        _, body = _format_message(self.HOSTILE, version=("<tag>&", False))
+        assert body == (
+            "<b>shop &amp; co — api &lt;v2&gt; &amp; \"beta\"</b>  ❌ <code>failed</code>\n"
+            "Version: <code>&lt;tag&gt;&amp;</code>\n"
+            "Env: prod&lt;1&gt;\n"
+            'URL: <a href="https://coolify.example/d?a=1&amp;b=&quot;x&quot;onclick=&#x27;y&#x27;">'
+            "https://coolify.example/d?a=1&amp;b=\"x\"onclick='y'</a>\n"
+            "\nBuild error: exit code &lt; 0 &amp; retry"
+        )
+
+    def test_explicit_status_is_escaped(self):
+        _, body = _format_message({"status": "<odd>", "application_name": "x"})
+        assert "<code>&lt;odd&gt;</code>" in body
+
+    def test_title_stays_plain_text(self):
+        # The title goes to e-mail subjects and ntfy titles, never to Telegram.
+        title, _ = _format_message(self.HOSTILE)
+        assert title == '❌ shop & co — api <v2> & "beta": failed'
+
+    def test_server_event_body_escapes_every_payload_value(self):
+        title, body = _format_message({
+            "server_name": "edge<1>",
+            "type": "Backup<Failed>",
+            "url": 'https://c.example/s?x=1&y="2"',
+            "message": "disk < 5% & rising",
+        })
+        assert title == "❌ edge<1>: Backup<Failed>"
+        assert body == (
+            "<b>edge&lt;1&gt;</b>  ❌\n"
+            "<code>Backup&lt;Failed&gt;</code>\n"
+            '<a href="https://c.example/s?x=1&amp;y=&quot;2&quot;">https://c.example/s?x=1&amp;y="2"</a>\n'
+            "\ndisk &lt; 5% &amp; rising"
+        )
+
+    @pytest.mark.parametrize("url", [
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "java\tscript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "https://[broken",  # unparsable: urlsplit raises ValueError
+        "<javascript:alert(1)>",  # CommonMark reads <...> as the link target
+        "\u00a0javascript:alert(1)",
+        "\ufeffjavascript:alert(1)",
+        "ftp://files.example/x",
+        'https://c.example/"><b>pwn</b>',  # angle brackets never go into an href
+    ])
+    def test_unsafe_url_scheme_is_not_linked(self, url):
+        _, app_body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+        _, srv_body = _format_message({"server_name": "s", "url": url})
+        for body in (app_body, srv_body):
+            assert "<a " not in body
+            assert "<script>" not in body
+        assert _strip_html(app_body).splitlines()[1] == f"URL: {url}"
+
+    @pytest.mark.parametrize("url", [
+        "https://a.example/x", "http://a.example", "HTTPS://A.example", "a.example/path",
+        "localhost:3000", "myapp.internal:8080/health", "10.0.0.1:8080",
+    ])
+    def test_safe_url_is_linked(self, url):
+        _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+        assert f'<a href="{url}">{url}</a>' in body
+
+    def test_plain_text_has_no_entities(self):
+        _, body = _format_message(self.HOSTILE, version=("<tag>&", False))
+        assert _strip_html(body) == (
+            'shop & co — api <v2> & "beta"  ❌ failed\n'
+            "Version: <tag>&\n"
+            "Env: prod<1>\n"
+            'URL: https://coolify.example/d?a=1&b="x"onclick=\'y\'\n'
+            "\nBuild error: exit code < 0 & retry"
+        )
+
+    def test_markdown_has_no_entities(self):
+        _, body = _format_message(self.HOSTILE)
+        assert _to_markdown(body) == (
+            '**shop & co — api <v2> & "beta"**  ❌ `failed`\n'
+            "Env: prod<1>\n"
+            'URL: [https://coolify.example/d?a=1&b="x"onclick=\'y\']'
+            '(https://coolify.example/d?a=1&b="x"onclick=\'y\')\n'
+            "\nBuild error: exit code < 0 & retry"
+        )
+
+    def test_literal_entity_text_survives_round_trip(self):
+        # A message that itself contains "&lt;" must not be unescaped twice.
+        _, body = _format_message({"status": "success", "application_name": "x", "message": "a &lt; b"})
+        assert body.endswith("\na &amp;lt; b")
+        assert _strip_html(body).endswith("\na &lt; b")
+        assert _to_markdown(body).endswith("\na &lt; b")
+
+
+class TestSlackText:
+    def test_slack_control_characters_stay_escaped(self):
+        # Slack reads raw <!channel>, <@U1> and <url|label> as mentions and
+        # links; it wants &, < and > as entities and shows them decoded.
+        _, body = _format_message({
+            "status": "failed", "application_name": "api",
+            "message": "<!channel> broke <@U1> <https://evil.example|https://ok.example> & more",
+        })
+        text = _to_slack(body)
+        assert "<" not in text and ">" not in text
+        assert text.endswith(
+            "\n&lt;!channel&gt; broke &lt;@U1&gt; "
+            "&lt;https://evil.example|https://ok.example&gt; &amp; more"
+        )
+
+    def test_slack_keeps_mrkdwn_structure(self):
+        _, body = _format_message({"status": "failed", "application_name": "api"})
+        assert _to_slack(body) == "*api*  ❌ `failed`"
+
+    def test_slack_link_is_not_escaped_twice(self):
+        url = "https://x.example/?a=1&b=2"
+        _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+        esc = "https://x.example/?a=1&amp;b=2"
+        assert _to_slack(body).endswith(f"\nURL: <{esc}|{esc}>")
+
+    def test_slack_unsafe_or_odd_url_is_text(self):
+        for url in ("javascript:alert(1)", 'https://x.example/"<!channel>'):
+            _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
+            text = _to_slack(body)
+            assert "<!channel>" not in text
+            assert text.count("<") == 0
+
+    def test_slack_links_upper_case_scheme(self):
+        _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": "HTTPS://x.example"})
+        assert _to_slack(body).endswith("\nURL: <HTTPS://x.example|HTTPS://x.example>")
+
+    def test_slack_nul_in_payload_is_not_a_placeholder(self):
+        _, body = _format_message({
+            "status": "success", "application_name": "x",
+            "deployment_url": "https://x.example", "message": "\x000\x00",
+        })
+        assert _to_slack(body).endswith("\n0")
 
 
 class TestFormatMessage:

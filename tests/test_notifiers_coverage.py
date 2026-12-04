@@ -67,7 +67,9 @@ def test_discord_sends_placeholder_for_empty_content():
     with respx.mock:
         route = respx.post("https://discord.com/api/webhooks/x").mock(return_value=httpx.Response(204))
         assert _run(discord.send("https://discord.com/api/webhooks/x", "")) is True
-    assert json.loads(route.calls.last.request.content) == {"content": "(no content)"}
+    assert json.loads(route.calls.last.request.content) == {
+        "content": "(no content)", "allowed_mentions": {"parse": []},
+    }
 
 
 def test_ntfy_minimal_payload_has_no_optional_keys_or_auth():

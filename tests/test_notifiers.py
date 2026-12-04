@@ -1,5 +1,6 @@
 """Notifier transport tests with mocked HTTP (respx) and SMTP (monkeypatch)."""
 import asyncio
+import json
 
 import httpx
 import respx
@@ -74,6 +75,16 @@ def test_discord_truncates_long_content():
         route = respx.post("https://discord.com/api/webhooks/x").mock(return_value=httpx.Response(204))
         _run(discord.send("https://discord.com/api/webhooks/x", "A" * 5000))
         assert len(route.calls.last.request.read()) < 4000  # body trimmed to ~2000 chars
+
+
+def test_discord_disables_mentions():
+    # Payload text must never ping @everyone, users or roles.
+    with respx.mock:
+        route = respx.post("https://discord.com/api/webhooks/x").mock(return_value=httpx.Response(204))
+        _run(discord.send("https://discord.com/api/webhooks/x", "@everyone <@&123>"))
+        sent = json.loads(route.calls.last.request.read())
+        assert sent["allowed_mentions"] == {"parse": []}
+        assert sent["content"] == "@everyone <@&123>"
 
 
 # ── Telegram ────────────────────────────────────────────────────────────────
