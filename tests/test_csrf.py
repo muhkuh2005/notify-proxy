@@ -16,7 +16,8 @@ from app.database import SessionLocal
 from app.main import app
 from app.models import Project, User
 
-BASIC = ("admin", "test-password")
+BASIC = ("admin", "csrf-test-password")
+INCOMING = "csrf-incoming-token"
 CROSS_SITE = [
     {"sec-fetch-site": "cross-site"},
     {"sec-fetch-site": "same-site"},
@@ -32,7 +33,9 @@ SAME_ORIGIN = [
 
 
 @pytest.fixture
-def client():
+def client(override_settings):
+    # Pin the values the requests below use, independent of the shell env.
+    override_settings(admin_user=BASIC[0], admin_password=BASIC[1], coolify_incoming_token=INCOMING)
     return TestClient(app)
 
 
@@ -91,7 +94,7 @@ def test_basic_mode_cross_site_post_is_rejected_before_the_credential_check(clie
 
 # ── Routes that browsers do not call ────────────────────────────────────────
 def test_webhook_post_with_cross_site_metadata_is_not_blocked(client):
-    r = client.post("/webhook/coolify/test-incoming-token", json={},
+    r = client.post(f"/webhook/coolify/{INCOMING}", json={},
                     headers={"sec-fetch-site": "cross-site", "origin": "https://evil.example.com"})
     assert r.status_code == 200
     assert r.json() == {"routed": False, "reason": "empty ping"}
@@ -185,3 +188,35 @@ def test_origin_not_matching_host_or_base_url_is_cross_site(override_settings, b
     with pytest.raises(HTTPException) as ei:
         auth.reject_cross_site(_behind_proxy(origin))
     assert ei.value.status_code == 403
+
+
+@pytest.mark.parametrize("base_url,host,origin", [
+    ("http://notify.lan:80", "app:8000", "http://notify.lan"),  # browsers drop default ports
+    ("https://notify.lan:443/sub", "app:8000", "https://notify.lan"),
+    ("", "notify.lan:80", "http://notify.lan"),
+    ("", "notify.lan", "http://notify.lan:80"),
+    ("", "Notify.LAN:8080", "http://notify.lan:8080"),
+])
+def test_default_ports_and_case_do_not_make_an_origin_foreign(override_settings, base_url, host, origin):
+    override_settings(base_url=base_url)
+    auth.reject_cross_site(SimpleNamespace(method="POST", headers={"host": host, "origin": origin}))
+
+
+@pytest.mark.parametrize("host,origin", [
+    ("notify.lan:8080", "http://notify.lan"),  # another port is another origin
+    ("", "null"),  # an empty Host never matches
+    ("", "file://"),
+    ("notify.lan", "http://notify.lan:99999"),  # invalid port
+])
+def test_port_mismatch_or_empty_host_is_cross_site(override_settings, host, origin):
+    override_settings(base_url="")
+    with pytest.raises(HTTPException):
+        auth.reject_cross_site(SimpleNamespace(method="POST", headers={"host": host, "origin": origin}))
+
+
+def test_rejection_is_logged_with_the_values_that_decided_it(caplog):
+    with caplog.at_level("WARNING", logger="app.auth"), pytest.raises(HTTPException):
+        auth.reject_cross_site(_behind_proxy("http://evil.lan"))
+    assert "http://evil.lan" in caplog.text
+    assert "app:8000" in caplog.text
+    assert "BASE_URL" in caplog.text

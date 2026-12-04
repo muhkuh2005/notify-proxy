@@ -64,7 +64,7 @@ All configuration is via environment variables:
 | `NOTIFY_PROXY_IMAGE` | no | `ghcr.io/your-org/notify-proxy:main` | Image reference used by `docker-compose.yaml` |
 | `OAUTH_ENABLED_PROVIDERS` | no | — | Comma list of `github`, `microsoft`, `google`, `gitlab` and names of generic OIDC providers. When set, OAuth replaces Basic Auth |
 | `SESSION_SECRET` | with OAuth | — | Long random string signing the session cookie (required in OAuth mode) |
-| `BASE_URL` | with OAuth | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback`; also an accepted `Origin` for [cross-site checks](#cross-site-requests) |
+| `BASE_URL` | with OAuth; recommended behind a proxy that rewrites `Host` | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback`; also an accepted `Origin` for [cross-site checks](#cross-site-requests) |
 | `OAUTH_ADMIN_EMAILS` | no | — | Emails auto-promoted to admin; if empty, the **first** login becomes admin |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | for GitHub | — | GitHub OAuth app credentials |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | for MS | — | Entra/Azure AD app credentials |
@@ -194,7 +194,10 @@ requests from sibling subdomains. In every auth mode, a state-changing request
 therefore rejected with 403 when its `Sec-Fetch-Site` is not `same-origin` or
 `none`, or, without that header, when its `Origin` matches neither the `Host`
 header nor `BASE_URL`. Requests without either header (scripts, `curl`) are not
-browsers and pass. `/webhook/*` and `/health` are not checked.
+browsers and pass. `/webhook/*` and `/health` are not checked. GET requests are
+not checked either, including `/logout` and starting a destination verification.
+Each rejection is logged as a warning with the `Sec-Fetch-Site`, `Origin` and
+`Host` values.
 
 Browsers send `Sec-Fetch-Site` only to HTTPS (and localhost) origins. Over plain
 HTTP the `Origin` check decides, so behind a reverse proxy either forward the
