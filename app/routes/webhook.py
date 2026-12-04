@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -153,7 +154,8 @@ def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = 
     :func:`_resolve_version`); when present it is added as a body line labelled
     "Commit" or "Version".
     """
-    logger.debug("payload keys: %s | full: %s", list(payload.keys()), payload)
+    # Keys only: payload values are third-party data (URLs may embed tokens).
+    logger.debug("payload keys: %s", list(payload.keys()))
 
     event_type = payload.get("type", "")
     message = payload.get("message", "")
@@ -421,7 +423,9 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
 async def receive_coolify_webhook(token: str, request: Request, db: Session = Depends(get_db)):
     # Require a configured incoming token. Without one, this central endpoint
     # would accept any token and act as an open relay for anyone who knows the URL.
-    if not COOLIFY_INCOMING_TOKEN or token != COOLIFY_INCOMING_TOKEN:
+    # Constant-time compare on bytes: str compare_digest rejects non-ASCII input.
+    if not COOLIFY_INCOMING_TOKEN or not secrets.compare_digest(
+            token.encode(), COOLIFY_INCOMING_TOKEN.encode()):
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)
