@@ -38,6 +38,36 @@ CI runs exactly these three targets on every pull request. Nothing runs on
 commit; run `make lint` and `make test` before you push, and `make smoke`
 when you change the Dockerfile or the dependencies.
 
+## Dependencies
+
+Direct dependencies live in two input files; the `.txt` files are generated
+locks that pin every package, transitive ones included, with hashes:
+
+| Edit this             | Generated lock          | Used by                    |
+| --------------------- | ----------------------- | -------------------------- |
+| `requirements.in`     | `requirements.txt`      | Docker image               |
+| `requirements-dev.in` | `requirements-dev.txt`  | `make install`, CI         |
+
+Never edit a `.txt` lock by hand. To add, remove or change a direct
+dependency, edit the `.in` file and run:
+
+```bash
+make lock                                    # keeps every other pin as it is
+make lock PIP_COMPILE_ARGS="-P starlette"    # also moves one transitive package
+```
+
+`make lock` runs [pip-tools](https://pip-tools.pypa.io) (`pip-compile
+--generate-hashes --strip-extras`) in its own `.lock-venv/` on Python 3.12, the
+oldest supported version, so the locks install on 3.12 and 3.14 alike. If
+`python3.12` is not on your `PATH`, pass it: `make lock
+LOCK_PYTHON=/path/to/python3.12`. The dev lock is constrained to the runtime
+lock, so both resolve shared packages to the same versions. Commit the `.in`
+and `.txt` changes together and keep the lock diff limited to what you meant to
+change.
+
+Dependabot reads the same files and regenerates both locks in its pull
+requests.
+
 ## Pull requests
 
 - Keep changes focused; one logical change per PR.
