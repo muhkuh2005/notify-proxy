@@ -36,3 +36,14 @@ jobs:
         run: make lint PYTHON=python
       - name: Run tests
         run: make test PYTHON=python
+
+  docker-smoke:
+    name: Docker image smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image and smoke-test it
+        run: make smoke

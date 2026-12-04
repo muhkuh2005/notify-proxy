@@ -1,5 +1,5 @@
-# Named entry points for local work. CI runs `make lint` and `make test`,
-# so whatever passes here passes there.
+# Named entry points for local work. CI runs `make lint`, `make test` and
+# `make smoke`, so whatever passes here passes there.
 
 # Use the project venv when it exists, otherwise the active interpreter
 # (CI installs into the runner's Python directly). `:=` instead of `?=`: a
@@ -12,7 +12,7 @@ VENV_PYTHON ?= python3
 
 PORT ?= 8000
 
-.PHONY: help install dev test lint lint-fix build
+.PHONY: help install dev test lint lint-fix build smoke
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-9s %s\n", $$1, $$2}'
@@ -40,3 +40,6 @@ lint-fix: ## Apply ruff's safe autofixes
 
 build: ## Build the Docker image as notify-proxy:local
 	docker build -t notify-proxy:local .
+
+smoke: ## Build the image, run it and check /health and /admin (needs Docker)
+	scripts/smoke-test.sh
