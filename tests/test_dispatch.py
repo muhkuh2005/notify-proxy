@@ -1,5 +1,6 @@
 """Notification dispatch (filter modes) and Coolify webhook routing."""
 import asyncio
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -265,6 +266,66 @@ def test_dispatch_transient_error_keeps_dest_enabled(db, monkeypatch):
     _run(p.id, CLEAN, db)
     db.expire_all()
     assert db.get(Destination, d.id).enabled is True  # transient -> stays
+
+
+def _raising_dispatch_setup(db, monkeypatch, name, **project_kw):
+    """Two ntfy dests around a telegram dest whose send-factory construction
+    raises (a programming error, not a transport failure)."""
+    sent = []
+
+    async def ok(*a, **k):
+        sent.append(a)
+        return True
+    monkeypatch.setattr("app.notifiers.ntfy.send", ok)
+    monkeypatch.setattr("app.notifiers.telegram.send_detail", ok)  # never hit the network
+
+    def broken_factory(*a, **k):
+        raise RuntimeError("factory bug token=SECRET")
+    monkeypatch.setattr(webhook, "_telegram_factory", broken_factory)
+
+    p = _project(db, name, **project_kw)
+    nb = _bot(db, f"{name}-nb")
+    tb = Bot(name=f"{name}-tb", type=DestinationType.telegram, telegram_bot_token="t")
+    db.add(tb); db.commit(); db.refresh(tb)
+    first = _dest(db, p, nb)
+    broken = Destination(project_id=p.id, bot_id=tb.id, type=DestinationType.telegram,
+                         telegram_chat_id="123", enabled=True)
+    db.add(broken); db.commit(); db.refresh(broken)
+    last = _dest(db, p, nb)
+    return p, first, broken, last, sent
+
+
+def test_dispatch_reports_and_logs_destination_whose_send_raised(db, monkeypatch, caplog):
+    p, first, broken, last, sent = _raising_dispatch_setup(db, monkeypatch, "d-raise")
+
+    with caplog.at_level(logging.ERROR, logger="app.routes.webhook"):
+        res = _run(p.id, CLEAN, db)
+
+    assert len(sent) == 2  # the other destinations were still delivered
+    by_id = {r["dest_id"]: r for r in res}
+    assert by_id[first.id]["ok"] is True and by_id[last.id]["ok"] is True
+    assert by_id[broken.id] == {"dest_id": broken.id, "type": DestinationType.telegram,
+                                "ok": False, "error": "internal"}
+    recs = [r for r in caplog.records if r.levelno == logging.ERROR and r.exc_info]
+    assert len(recs) == 1
+    msg = recs[0].getMessage()
+    assert "project=d-raise" in msg and f"dest={broken.id}" in msg
+    assert isinstance(recs[0].exc_info[1], RuntimeError)
+    db.expire_all()
+    assert db.get(Destination, broken.id).enabled is True  # a bug is not a dead destination
+
+
+def test_webhook_response_hides_exception_details_of_raising_destination(db, monkeypatch):
+    _, _, broken, _, sent = _raising_dispatch_setup(
+        db, monkeypatch, "cf-raise", coolify_uuid="UUID-RAISE")
+
+    resp = _post_coolify({"application_uuid": "UUID-RAISE", "status": "finished"})
+
+    assert resp.status_code == 200
+    assert len(sent) == 2
+    assert {"dest_id": broken.id, "type": "telegram", "ok": False,
+            "error": "internal"} in resp.json()["results"]
+    assert "SECRET" not in resp.text and "factory bug" not in resp.text
 
 
 # ── Event-category filter ───────────────────────────────────────────────────
