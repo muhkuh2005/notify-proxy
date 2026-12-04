@@ -226,7 +226,7 @@ def test_logout_without_proxy_logout_url_goes_to_login(proxy_on):
     assert resp.headers["location"] == "/login"
 
 
-# ── Boot wiring (env read at import time) ───────────────────────────────────
+# ── Boot wiring (the guard itself: tests/test_config.py) ─────────────────────
 def _boot(tmp_path, env_extra, script_tail):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PROXY_AUTH_", "OAUTH_", "SESSION_SECRET"))}
@@ -257,12 +257,6 @@ def test_proxy_only_mode_boots_without_password_or_session_secret(tmp_path):
     result = _boot(tmp_path, {"PROXY_AUTH_ENABLED": "true",
                               "PROXY_AUTH_TRUSTED_PROXIES": "10.0.0.0/8"}, tail)
     assert "PROXY_OK" in result.stdout, result.stderr
-
-
-def test_proxy_mode_without_trusted_proxies_refuses_to_boot(tmp_path):
-    result = _boot(tmp_path, {"PROXY_AUTH_ENABLED": "true"}, "print('BOOTED')")
-    assert "BOOTED" not in result.stdout
-    assert "PROXY_AUTH_TRUSTED_PROXIES" in result.stderr
 
 
 # ── Review fixes ────────────────────────────────────────────────────────────

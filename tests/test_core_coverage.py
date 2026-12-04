@@ -1,7 +1,7 @@
 """Import-time behaviour of app.main / app.database, plus small core gaps.
 
-``app.main`` and ``app.database`` make their decisions at import time (startup
-guards, optional middleware, additive migrations, SQLite pragmas). Re-importing
+``app.main`` and ``app.database`` make their decisions at import time (optional
+middleware, additive migrations, SQLite pragmas). Re-importing
 them in this process would replace the shared ``app`` object other test files
 attach ``dependency_overrides`` to, so every import-time scenario runs in a
 child interpreter with its own SQLite file.
@@ -44,32 +44,9 @@ def _run_child(tmp_path, script: str, **env_overrides) -> subprocess.CompletedPr
     )
 
 
-# ── app.main startup guards ─────────────────────────────────────────────────
-def test_basic_mode_refuses_empty_admin_password(tmp_path):
-    result = _run_child(tmp_path, "import app.main", ADMIN_PASSWORD="")
-    assert result.returncode != 0
-    assert "RuntimeError" in result.stderr and "ADMIN_PASSWORD is unset" in result.stderr
-
-
-def test_oauth_mode_requires_session_secret(tmp_path):
-    result = _run_child(
-        tmp_path, "import app.main",
-        OAUTH_ENABLED_PROVIDERS="github", GITHUB_CLIENT_ID="cid",
-    )
-    assert result.returncode != 0
-    assert "SESSION_SECRET must be set" in result.stderr
-
-
-def test_oauth_mode_requires_a_provider_with_credentials(tmp_path):
-    # Provider enabled, but no GITHUB_CLIENT_ID -> nothing registered.
-    result = _run_child(
-        tmp_path, "import app.main",
-        OAUTH_ENABLED_PROVIDERS="github", SESSION_SECRET="s" * 48,
-    )
-    assert result.returncode != 0
-    assert "no provider has credentials" in result.stderr
-
-
+# ── app.main boot wiring ─────────────────────────────────────────────────────
+# The startup guards themselves are unit-tested on Settings in tests/test_config.py;
+# tests/test_password_guard.py keeps a real refused boot.
 def test_oauth_mode_boots_with_session_and_ratelimit_middleware(tmp_path):
     # OAuth mode does not need ADMIN_PASSWORD; an https BASE_URL makes the
     # session cookie Secure, and the enabled rate limiter throttles /login.

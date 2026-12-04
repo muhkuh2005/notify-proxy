@@ -178,6 +178,27 @@ def test_proxy_mode_rejects_an_invalid_trusted_proxy():
         s.validate([])
 
 
+@pytest.mark.parametrize("env, error", [
+    ({}, "no provider has credentials"),  # enabled, but no GITHUB_CLIENT_ID
+    ({"GITHUB_CLIENT_ID": "cid"}, None),
+])
+def test_validate_with_registered_providers(monkeypatch, override_settings, env, error):
+    # The same wiring app.main uses: register from the settings, then validate.
+    from authlib.integrations.starlette_client import OAuth
+
+    from app import auth
+
+    monkeypatch.setattr(auth, "oauth", OAuth())
+    monkeypatch.setattr(auth, "PROVIDERS", {})
+    settings = override_settings(oauth_enabled_providers=("github",), session_secret="s" * 48, env=env)
+    auth._register_providers()
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            settings.validate(auth.available_providers())
+    else:
+        settings.validate(auth.available_providers())
+
+
 def test_proxy_mode_needs_no_admin_password():
     Settings.from_env({"PROXY_AUTH_ENABLED": "true", "PROXY_AUTH_TRUSTED_PROXIES": "10.0.0.0/8"}).validate([])
 
