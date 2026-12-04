@@ -179,7 +179,7 @@ jobs:
     needs: [build]
     if: github.repository == 'muhkuh2005/notify-proxy'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Trigger Coolify Deployment
