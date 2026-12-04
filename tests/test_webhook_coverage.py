@@ -301,3 +301,40 @@ def test_legacy_inline_ntfy_destination(db, sent):
     assert args == ("https://ntfy.legacy", "old", "✅ api: finished",
                     "api  ✅ finished", "inline-ntfy-tok")
     assert kwargs == {}  # legacy path: plain text, no priority/tags/markdown
+
+
+def test_hostile_payload_reaches_every_channel_readably(db, sent):
+    """Telegram gets escaped HTML it can parse; every other channel gets the
+    original characters, never HTML entities."""
+    p = _project(db, "esc")
+    tg = _bot(db, "esc-tg", DestinationType.telegram, telegram_bot_token="tok")
+    nt = _bot(db, "esc-ntfy", DestinationType.ntfy, ntfy_url="https://ntfy.example")
+    mm = _bot(db, "esc-mm", DestinationType.mattermost, mattermost_url="https://mm", mattermost_token="t")
+    sl = _bot(db, "esc-slack", DestinationType.slack, slack_url="https://hooks.slack.example/x")
+    dc = _bot(db, "esc-discord", DestinationType.discord, discord_url="https://discord.example/x")
+    em = _bot(db, "esc-email", DestinationType.email, smtp_host="smtp.example", smtp_from="a@example.com")
+    _dest(db, p, DestinationType.telegram, bot=tg, telegram_chat_id="1")
+    _dest(db, p, DestinationType.ntfy, bot=nt, ntfy_topic="t")
+    _dest(db, p, DestinationType.mattermost, bot=mm, mattermost_channel_id="c")
+    _dest(db, p, DestinationType.slack, bot=sl)
+    _dest(db, p, DestinationType.discord, bot=dc)
+    _dest(db, p, DestinationType.email, bot=em, email_to="ops@example.com")
+
+    results = _dispatch(db, p, {
+        "event": "deployment_failed",
+        "application_name": "api",
+        "message": "Build error: exit code < 0 & retry",
+    })
+
+    assert all(r["ok"] for r in results) and len(results) == 6
+    (tg_args, _), = sent["telegram_detail"]
+    assert tg_args[2].endswith("\nBuild error: exit code &lt; 0 &amp; retry")
+    plain = "\nBuild error: exit code < 0 & retry"
+    (nt_args, _), = sent["ntfy"]
+    (mm_args, _), = sent["mattermost"]
+    (sl_args, _), = sent["slack"]
+    (dc_args, _), = sent["discord"]
+    (em_args, _), = sent["email"]
+    for text in (nt_args[3], mm_args[3], sl_args[1], dc_args[1], em_args[8]):
+        assert text.endswith(plain)
+        assert "&lt;" not in text and "&amp;" not in text

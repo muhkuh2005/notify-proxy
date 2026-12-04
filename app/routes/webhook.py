@@ -1,8 +1,10 @@
 import asyncio
+import html
 import logging
 import re
 import secrets
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
@@ -222,6 +224,31 @@ async def _resolve_version(payload: dict[str, Any]) -> tuple[str, bool] | None:
     return None
 
 
+def _esc(value: Any) -> str:
+    """Escape a payload value for the HTML body Telegram parses (parse_mode=HTML)."""
+    return html.escape(str(value), quote=False)
+
+
+# Schemes allowed in an <a href>. A value without a scheme (bare host/path) is
+# linked as before; anything else (javascript:, data:, ...) is shown as text.
+_SAFE_URL_SCHEMES = {"", "http", "https"}
+
+
+def _link(url: Any) -> str:
+    """Render a payload URL as an escaped link, or as escaped text when its
+    scheme is not safe to put into an href."""
+    text = str(url)
+    # Browsers ignore ASCII control characters and spaces inside a scheme
+    # ("java\tscript:"), so drop them before deciding.
+    try:
+        scheme = urlsplit(re.sub(r"[\x00-\x20]", "", text)).scheme.lower()
+    except ValueError:
+        scheme = None
+    if scheme not in _SAFE_URL_SCHEMES:  # None: unparsable, e.g. "http://[::1"
+        return _esc(text)
+    return f'<a href="{html.escape(text, quote=True)}">{_esc(text)}</a>'
+
+
 def _format_message(
     payload: dict[str, Any], version: tuple[str, bool] | None = None, fallback_name: str = "",
 ) -> tuple[str, str]:
@@ -257,13 +284,13 @@ def _format_message(
             emoji = "ℹ️"
 
         title = f"{emoji} {server}: {event_label}"
-        parts = [f"<b>{server}</b>  {emoji}"]
+        parts = [f"<b>{_esc(server)}</b>  {emoji}"]
         if event_label and event_label != message:
-            parts.append(f"<code>{event_label}</code>")
+            parts.append(f"<code>{_esc(event_label)}</code>")
         if url:
-            parts.append(f'<a href="{url}">{url}</a>')
+            parts.append(_link(url))
         if message:
-            parts.append(f"\n{message}")
+            parts.append(f"\n{_esc(message)}")
         return title, "\n".join(parts)
 
     # Application-level events.
@@ -291,16 +318,16 @@ def _format_message(
 
     display_name = f"{project} — {app_name}" if project else app_name
     title = f"{status_emoji} {display_name}: {status}"
-    parts = [f"<b>{display_name}</b>  {status_emoji} <code>{status}</code>"]
+    parts = [f"<b>{_esc(display_name)}</b>  {status_emoji} <code>{_esc(status)}</code>"]
     if version:
         text, is_commit = version
-        parts.append(f"{'Commit' if is_commit else 'Version'}: <code>{text}</code>")
+        parts.append(f"{'Commit' if is_commit else 'Version'}: <code>{_esc(text)}</code>")
     if env:
-        parts.append(f"Env: {env}")
+        parts.append(f"Env: {_esc(env)}")
     if app_url:
-        parts.append(f'URL: <a href="{app_url}">{app_url}</a>')
+        parts.append(f"URL: {_link(app_url)}")
     if message:
-        parts.append(f"\n{message}")
+        parts.append(f"\n{_esc(message)}")
 
     return title, "\n".join(parts)
 
@@ -333,19 +360,22 @@ async def receive_webhook(token: str, request: Request, db: Session = Depends(ge
 
 
 def _strip_html(text: str) -> str:
-    import re
+    """Convert the internal HTML body to plain text (e-mail, legacy ntfy).
+
+    Tags are removed first; only then are entities turned back into the
+    original characters, so an escaped ``&lt;b&gt;`` is shown, not stripped.
+    """
     text = text.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", "")
     text = re.sub(r'<a href="[^"]*">([^<]*)</a>', r"\1", text)
-    return re.sub(r"<[^>]+>", "", text)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 def _to_markdown(text: str) -> str:
-    """Convert the internal HTML-ish body to Markdown (for Mattermost)."""
-    import re
+    """Convert the internal HTML body to Markdown (ntfy, Mattermost, Slack, Discord)."""
     text = text.replace("<b>", "**").replace("</b>", "**")
     text = text.replace("<code>", "`").replace("</code>", "`")
     text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"[\2](\1)", text)
-    return re.sub(r"<[^>]+>", "", text)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 def _to_slack(text: str) -> str:
