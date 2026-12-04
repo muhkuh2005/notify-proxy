@@ -313,11 +313,15 @@ def _raising_dispatch_setup(db, monkeypatch, name, **project_kw):
     p = _project(db, name, **project_kw)
     nb = _bot(db, f"{name}-nb")
     tb = Bot(name=f"{name}-tb", type=DestinationType.telegram, telegram_bot_token="t")
-    db.add(tb); db.commit(); db.refresh(tb)
+    db.add(tb)
+    db.commit()
+    db.refresh(tb)
     first = _dest(db, p, nb)
     broken = Destination(project_id=p.id, bot_id=tb.id, type=DestinationType.telegram,
                          telegram_chat_id="123", enabled=True)
-    db.add(broken); db.commit(); db.refresh(broken)
+    db.add(broken)
+    db.commit()
+    db.refresh(broken)
     last = _dest(db, p, nb)
     return p, first, broken, last, sent
 

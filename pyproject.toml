@@ -24,7 +24,8 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Form"]
 # Tests assert against literal expected values; naming each one hides intent.
 "tests/**" = ["PLR2004"]
 # The background-dispatch rework (PR #47) rewrites the import block, `_dispatch`
-# (whose send factories are lambdas, E731) and `receive_coolify_webhook` (two
-# long log lines, E501). Fixing them here would only create merge conflicts;
-# drop this entry and fix the remaining hits once #47 has landed.
-"app/routes/webhook.py" = ["E731", "E501", "I001"]
+# (lambda send factories, E731; `zip` over the gather results, B905) and
+# `receive_coolify_webhook` (two long log lines, E501). Fixing them here would
+# only create merge conflicts; drop this entry and fix the remaining hits once
+# #47 has landed.
+"app/routes/webhook.py" = ["E731", "E501", "I001", "B905"]
