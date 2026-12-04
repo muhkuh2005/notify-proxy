@@ -109,14 +109,20 @@ def test_derive_status_failure_words_in_message():
 def test_derive_status_message_words_are_whole_words():
     assert _derive_status({"message": "failover complete"}) == "unknown"
     assert _derive_status({"message": "errorless run"}) == "unknown"
-    assert _derive_status({"message": "finished with errors"}) == "failed"
+    assert _derive_status({"message": "Task errored"}) == "failed"
     assert _derive_status({"message": "New version successfully deployed"}) == "success"
+    assert _derive_status({"message": "App redeployed"}) == "success"
+    # Success words win over failure words, as before.
+    assert _derive_status({"message": "Deployed successfully with no errors"}) == "success"
+    # down/timeout make an alarm (see _is_error) but not a "failed" title.
+    assert _derive_status({"message": "Timeout raised to 60s"}) == "unknown"
 
 
 def test_derive_status_camel_case_type_suffix():
     assert _derive_status({}, "DeploymentFailed") == "failed"
     assert _derive_status({}, "DeploymentSuccess") == "success"
     assert _derive_status({}, "StatusChanged") == "StatusChanged"
+    assert _derive_status({"event": "deployment-cancelled"}) == "cancelled"
 
 
 # ── _resolve_version ────────────────────────────────────────────────────────
@@ -165,6 +171,10 @@ def test_server_event_with_type_and_message_shows_both():
       "message": "graceful shutdown of 2 containers"}, "✅"),
     ({"server_name": "s", "event": "docker_cleanup_failed", "message": "x"}, "❌"),
     ({"server_name": "s", "event": "high_disk_usage", "message": "Disk at 91%"}, "⚠️"),
+    ({"server_name": "s", "event": "high_disk_usage", "success": False}, "⚠️"),
+    ({"server_name": "s", "event": "backup_success_with_s3_warning", "success": True,
+      "message": "Database backup succeeded locally, S3 upload failed"}, "⚠️"),
+    ({"server_name": "s", "status": "cancelled"}, "⚠️"),
     ({"server_name": "s", "message": "download finished"}, "✅"),
     ({"server_name": "s", "message": "graceful shutdown complete"}, "ℹ️"),
 ])

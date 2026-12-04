@@ -18,48 +18,50 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ERROR_STATUSES = {"failed", "failed-with-errors", "error", "cancelled", "cancelled-by-user"}
-_SUCCESS_SUFFIXES = {"success", "succeeded", "finished"}
-_FAILURE_SUFFIXES = {"failed", "failure", "error"}
-# Coolify events whose name carries no outcome suffix but that always need
-# attention, so they count as errors (errors_only passes them, ntfy alarms).
+_CANCELLED_STATUSES = {"cancelled", "cancelled-by-user"}
+_SUCCESS_STATUSES = {"success", "succeeded", "finished"}
+# Statuses that state an outcome on their own. Any other value (e.g. "errored",
+# 500) is not trusted and the remaining signals are consulted instead.
+_KNOWN_STATUSES = _ERROR_STATUSES | _SUCCESS_STATUSES | {"running", "in_progress"}
+# Outcome suffix of an event name (deployment_failed, BackupFinished, ...).
+_SUFFIX_STATUS = {
+    "success": "success", "succeeded": "success", "finished": "success",
+    "failed": "failed", "failure": "failed", "error": "failed",
+    "cancelled": "cancelled", "canceled": "cancelled",
+}
+# Events that carry no failure suffix (or even success=true) but always need
+# attention: they count as errors, so errors_only passes them and ntfy alarms.
 _ALERT_EVENTS = {"high_disk_usage"}
+_ALERT_SUFFIX = "warning"  # e.g. backup_success_with_s3_warning
 # Last-resort heuristics, matched on whole words only ("download" is not
 # "down", "failover" is not "fail"). Inflections are listed explicitly.
+_FAILURE_WORDS = r"fail|fails|failed|failing|failure|failures|error|errors|errored|erroring"
+_FAILURE_WORDS_RE = re.compile(rf"\b(?:{_FAILURE_WORDS})\b")
 _ERROR_WORDS_RE = re.compile(
-    r"\b(?:fail|fails|failed|failing|failure|errors?|critical|"
-    r"crash|crashed|crashes|crashing|down|timeout|timed out)\b"
+    rf"\b(?:{_FAILURE_WORDS}|critical|crash|crashed|crashes|crashing|"
+    r"down|timeout|timeouts|timed[ -]out)\b"
 )
 _SUCCESS_WORDS_RE = re.compile(
-    r"\b(?:success|successful|successfully|succeeded|deployed|finished)\b"
+    r"\b(?:success|successful|successfully|succeeded|(?:re)?deployed|finished)\b"
 )
 
 
-def _words(value: Any) -> str:
-    """Lower-cased text with camelCase and snake_case split into words, so
-    ``\\b`` sees the word edges inside identifiers like ``BackupFailed``."""
-    return _camel_to_words(str(value or "")).replace("_", " ").lower()
+def _tokens(identifier: Any) -> list[str]:
+    """Split an event/type identifier (snake, kebab, dotted or camelCase) into
+    lower-case words, e.g. ``BackupFailed`` -> ``["backup", "failed"]``."""
+    return re.split(r"[\s_.\-]+", _camel_to_words(str(identifier or "")).lower().strip())
 
 
-def _signal_status(payload: dict[str, Any], event_type: str = "") -> str | None:
-    """Status from an explicit signal only, or None when there is none.
+def _event_names(payload: dict[str, Any], event_type: str = "") -> list[Any]:
+    return [name for name in (payload.get("event"), event_type or payload.get("type")) if name]
 
-    Signals in order: an explicit ``status``, an outcome suffix on ``event``
-    (or ``event_type``, e.g. ``deployment_failed`` / ``BackupFinished``), the
-    ``success`` bool. Free-text ``message`` words are never consulted here.
-    """
-    explicit = payload.get("status")
-    if explicit:
-        return str(explicit)
 
-    tokens = _words(payload.get("event") or event_type).split()
-    if tokens and tokens[-1] in _SUCCESS_SUFFIXES:
-        return "success"
-    if tokens and tokens[-1] in _FAILURE_SUFFIXES:
-        return "failed"
-
-    success = payload.get("success")
-    if isinstance(success, bool):
-        return "success" if success else "failed"
+def _suffix_status(names: list[Any]) -> str | None:
+    """Outcome encoded in the last word of the first event name that has one."""
+    for name in names:
+        status = _SUFFIX_STATUS.get(_tokens(name)[-1])
+        if status:
+            return status
     return None
 
 
@@ -72,37 +74,68 @@ def _derive_status(payload: dict[str, Any], event_type: str = "") -> str:
     fall through every known signal, then whole words in ``message``, before
     giving up with the event name or "unknown".
     """
-    signal = _signal_status(payload, event_type)
-    if signal is not None:
-        return signal
+    explicit = payload.get("status")
+    if explicit:
+        return str(explicit)
 
-    message = _words(payload.get("message"))
-    if _ERROR_WORDS_RE.search(message):
-        return "failed"
+    event = str(payload.get("event") or event_type or "")
+    suffix = _suffix_status([event])
+    if suffix:
+        return suffix
+
+    success = payload.get("success")
+    if isinstance(success, bool):
+        return "success" if success else "failed"
+
+    message = str(payload.get("message") or "").lower()
     if _SUCCESS_WORDS_RE.search(message):
         return "success"
+    if _FAILURE_WORDS_RE.search(message):
+        return "failed"
 
-    return str(payload.get("event") or event_type or "") or "unknown"
+    return event or "unknown"
 
 
 def _is_alert_event(payload: dict[str, Any]) -> bool:
-    return str(payload.get("event") or payload.get("type") or "").lower() in _ALERT_EVENTS
+    for name in _event_names(payload):
+        tokens = _tokens(name)
+        if "_".join(tokens) in _ALERT_EVENTS or tokens[-1] == _ALERT_SUFFIX:
+            return True
+    return False
+
+
+def _error_signal(payload: dict[str, Any]) -> bool | None:
+    """Error verdict from an explicit signal, or None when there is none.
+
+    Order: alert event, a known ``status``, an outcome suffix on ``event`` or
+    ``type``, the ``success`` bool. ``message`` text is never consulted here.
+    """
+    if _is_alert_event(payload):
+        return True
+    status = str(payload.get("status") or "").lower()
+    if status in _KNOWN_STATUSES:
+        return status in _ERROR_STATUSES
+    suffix = _suffix_status(_event_names(payload))
+    if suffix:
+        return suffix in _ERROR_STATUSES
+    success = payload.get("success")
+    if isinstance(success, bool):
+        return not success
+    return None
 
 
 def _is_error(payload: dict[str, Any]) -> bool:
     """True when the payload reports a failure or an event needing attention.
 
-    An explicit signal (see :func:`_signal_status`) decides on its own; words
-    in ``event``/``type``/``message`` are only a fallback when there is none.
+    An explicit signal (see :func:`_error_signal`) decides on its own; whole
+    words in ``status``/``event``/``type``/``message`` are only the fallback.
     """
-    event_type = str(payload.get("type") or "")
-    signal = _signal_status(payload, event_type)
+    signal = _error_signal(payload)
     if signal is not None:
-        return signal.lower() in _ERROR_STATUSES
-    if _is_alert_event(payload):
-        return True
-    text = _words(f"{payload.get('event') or event_type} {payload.get('message') or ''}")
-    return bool(_ERROR_WORDS_RE.search(text))
+        return signal
+    words = [" ".join(_tokens(name)) for name in _event_names(payload)]
+    text = " ".join([str(payload.get("status") or ""), *words, str(payload.get("message") or "")])
+    return bool(_ERROR_WORDS_RE.search(text.lower()))
 
 
 # Event categories that can be filtered. Anything unclassified ("other") is
@@ -215,9 +248,10 @@ def _format_message(
         url = payload.get("url", "")
         event_label = _camel_to_words(event_type) if event_type else message or "Server event"
 
+        status = _derive_status(payload, event_type).lower()
         if _is_error(payload):
-            emoji = "⚠️" if _is_alert_event(payload) else "❌"
-        elif _derive_status(payload, event_type).lower() in _SUCCESS_SUFFIXES:
+            emoji = "⚠️" if _is_alert_event(payload) or status in _CANCELLED_STATUSES else "❌"
+        elif status in _SUCCESS_STATUSES:
             emoji = "✅"
         else:
             emoji = "ℹ️"
