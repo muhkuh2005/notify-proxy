@@ -71,6 +71,83 @@ class TestIsError:
     def test_clean_payload(self):
         assert _is_error({"type": "DeploymentSuccess", "message": "all good"}) is False
 
+    # Explicit signals (status, event/type suffix, success bool) decide; words
+    # in the message never turn a success signal into an error.
+    def test_success_event_with_error_like_message(self):
+        assert _is_error({"event": "deployment_success", "message": "download finished"}) is False
+        assert _is_error({"event": "deployment_success", "success": True,
+                          "message": "error budget fine, timeout raised"}) is False
+
+    def test_success_bool_beats_message_words(self):
+        assert _is_error({"success": True, "message": "container crash recovered"}) is False
+        assert _is_error({"success": False, "message": "all good"}) is True
+
+    def test_explicit_status_beats_message_words(self):
+        assert _is_error({"status": "finished", "message": "error"}) is False
+        assert _is_error({"status": "running", "message": "server down"}) is False
+
+    def test_coolify_server_events(self):
+        assert _is_error({"event": "backup_failed", "server_name": "s"}) is True
+        assert _is_error({"event": "backup_success", "message": "backup failed? no"}) is False
+        assert _is_error({"event": "docker_cleanup_failed"}) is True
+        assert _is_error({"event": "docker_cleanup_success",
+                          "message": "removed 3 stopped containers, shutdown of old ones done"}) is False
+        assert _is_error({"event": "task_failed"}) is True
+
+    def test_alert_events(self):
+        # No failure suffix (or even success=true), but these need attention:
+        # they must pass errors_only regardless of how the message is worded.
+        assert _is_error({"event": "high_disk_usage", "message": "Disk usage at 91%"}) is True
+        assert _is_error({"event": "high_disk_usage", "success": False, "server_name": "s"}) is True
+        assert _is_error({"type": "HighDiskUsage"}) is True
+        assert _is_error({"event": "backup_success_with_s3_warning", "success": True,
+                          "message": "Database backup succeeded locally, S3 upload failed"}) is True
+
+    def test_unknown_status_value_is_not_decisive(self):
+        assert _is_error({"status": "errored", "message": "build failed"}) is True
+        assert _is_error({"status": 500, "message": "Internal Server Error"}) is True
+        assert _is_error({"status": "queued", "event": "deployment_failed"}) is True
+        assert _is_error({"status": "queued"}) is False
+
+    def test_suffix_on_type_when_event_has_none(self):
+        assert _is_error({"event": "status_changed", "type": "DeploymentFailed"}) is True
+        assert _is_error({"event": "status_changed", "type": "DeploymentSuccess",
+                          "message": "was down"}) is False
+
+    def test_suffix_separators_and_cancelled(self):
+        assert _is_error({"event": "deployment-failed"}) is True
+        assert _is_error({"event": "deployment.succeeded", "message": "error"}) is False
+        assert _is_error({"event": "deployment_cancelled"}) is True
+        assert _is_error({"event": "deployment_canceled"}) is True
+
+    def test_camel_case_type_suffix(self):
+        assert _is_error({"type": "ServerBackupFinished", "message": "error log rotated"}) is False
+
+    def test_word_fallback_needs_whole_words(self):
+        assert _is_error({"message": "graceful shutdown complete"}) is False
+        assert _is_error({"message": "download finished"}) is False
+        assert _is_error({"message": "failover complete"}) is False
+        assert _is_error({"message": "errorless run"}) is False
+        assert _is_error({"message": "zero downtime rollout"}) is False
+        assert _is_error({"message": "error_tracker started"}) is False
+
+    def test_word_fallback_inflections(self):
+        for msg in ("build failed", "it fails", "failing healthcheck", "disk failure",
+                    "finished with errors", "an error", "task errored", "erroring",
+                    "2 healthcheck failures", "critical", "app crashed", "crash loop",
+                    "server down", "timeout", "request timeouts", "request timed out",
+                    "timed-out"):
+            assert _is_error({"message": msg}) is True, msg
+
+    def test_word_fallback_splits_identifiers(self):
+        assert _is_error({"event": "server_down"}) is True
+        assert _is_error({"type": "ContainerCrashed"}) is True
+        assert _is_error({"event": "status_changed", "message": "running"}) is False
+
+    def test_non_string_fields(self):
+        assert _is_error({"event": 5, "message": {"detail": "error"}}) is True
+        assert _is_error({"success": "true", "message": None}) is False
+
 
 class TestCamelToWords:
     def test_splits_camel_case(self):
