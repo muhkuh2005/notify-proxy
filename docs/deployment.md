@@ -85,6 +85,7 @@ flowchart LR
    | Variable | Why |
    |---|---|
    | `ADMIN_PASSWORD` | Required in Basic Auth mode; the app refuses to start without it or with `changeme`. |
+   | `ADMIN_USER` | Required in Basic Auth mode. The compose file passes `${ADMIN_USER}` without a default, so an unset variable reaches the container as an empty string and overrides the image default `admin`; Basic login then expects an empty user name. |
    | `COOLIFY_INCOMING_TOKEN` | Enables `/webhook/coolify/{token}`; without it the endpoint returns 404. Generate a long random value. |
    | `COOLIFY_BASE_URL`, `COOLIFY_TOKEN` | Enable *Sync from Coolify* in the admin UI. `COOLIFY_TOKEN` here is a Coolify API token for the app; it is a different variable from the pipeline secret of the same name, although both can hold a token of the same Coolify instance. |
    | Login mode variables | Basic Auth (default), OAuth/OIDC or proxy login; see [Authentication](#authentication-options). |
@@ -108,12 +109,19 @@ flowchart LR
    Webhook** and paste it. The URL has the form
    `https://<domain>/webhook/coolify/<COOLIFY_INCOMING_TOKEN>`.
 
+   The page builds the URL from the request it received. uvicorn trusts
+   `X-Forwarded-Proto` only from `127.0.0.1` and the Dockerfile does not change
+   that, so behind the Coolify proxy the page shows `http://`. Change the
+   scheme to `https://` before pasting. The same applies to the per-project
+   webhook URLs.
+
 7. **Projects.** Click *Sync from Coolify* (needs `COOLIFY_BASE_URL` and
    `COOLIFY_TOKEN`) and attach destinations to each project.
 
 8. **Pipeline.** Set the GitHub secrets and variables from the next section and
    copy the application's deploy webhook URL from Coolify into
-   `COOLIFY_NOTIFY_PROXY_WEBHOOK`. From then on every push to `main` deploys.
+   `COOLIFY_NOTIFY_PROXY_WEBHOOK`. From then on every push to `main` that
+   changes more than `*.md` files or `.gitignore` deploys.
 
 ## Pipeline secrets and variables
 
@@ -122,22 +130,27 @@ Actions**.
 
 | Name | Kind | Used by | Purpose |
 |---|---|---|---|
-| `REGISTRY_URL` | secret | `build` | Host (and optional path) of the private registry. The image is pushed as `${REGISTRY_URL}/notify-proxy:<sha>` and `:main`. |
-| `REGISTRY_USER` | secret | `build` | User for `docker login` to `REGISTRY_URL`. |
-| `REGISTRY_PASS` | secret | `build` | Password or token for `docker login` to `REGISTRY_URL`. |
+| `REGISTRY_URL` | secret | `build` | Required, even if Coolify pulls from GHCR: the build always logs in to this registry and pushes to it. Host (and optional path) of the private registry. The image is pushed as `${REGISTRY_URL}/notify-proxy:<sha>` and `:main`. |
+| `REGISTRY_USER` | secret | `build` | Required. User for `docker login` to `REGISTRY_URL`. |
+| `REGISTRY_PASS` | secret | `build` | Required. Password or token for `docker login` to `REGISTRY_URL`. |
 | `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI under the application's webhook settings). Empty: the deploy step logs a warning and succeeds without deploying. |
 | `COOLIFY_TOKEN` | secret | `deploy` | Coolify API token, sent as `Authorization: Bearer` on the trigger and on every status poll. Needs permission to deploy the application and read its deployments. |
-| `RUNNER_LABELS` | variable | all jobs | JSON value for `runs-on`, e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build cache lives in `/var/cache/buildkit/notify-proxy` on the runner, so a persistent self-hosted runner keeps it between runs. |
+| `RUNNER_LABELS` | variable | all jobs | JSON value for `runs-on`, e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory; a persistent self-hosted runner also keeps the cache between runs. On GitHub-hosted runners `/var/cache` normally belongs to root (not verified for this workflow). |
 | `GITHUB_TOKEN` | automatic | `build`, `attest` | Pushes to `ghcr.io` and stores the attestations. Nothing to set; the jobs request `packages: write` (and `id-token`, `attestations`, `artifact-metadata` for `attest`). |
 
-The jobs run only in `muhkuh2005/notify-proxy`; forks skip them because they
-lack these secrets.
+Every job carries `if: github.repository == 'muhkuh2005/notify-proxy'`, so
+forks and any other repository skip them. An instance built from a different
+repository needs that condition changed.
 
 ## What a deploy does
 
 Trigger: a push to `main` that changes anything other than `*.md` files or
 `.gitignore`, or a manual run (**Actions → Build & Deploy → Run workflow**).
 A newer run on the same branch cancels a running one.
+
+> Start manual runs from `main` only. The workflow has no branch check for
+> `workflow_dispatch` and always tags the build as `:main`, so a run started
+> from another branch publishes that branch as `:main` and deploys it.
 
 1. **build** checks out the commit and builds `linux/amd64` with BuildKit,
    passing the commit as `SOURCE_COMMIT` (image label
@@ -166,20 +179,29 @@ whatever `NOTIFY_PROXY_IMAGE` points to at that moment.
 
 ## Deploying or rolling back a specific image
 
-Every build is kept under its commit SHA, so any earlier commit on `main` can
-be deployed again without rebuilding.
+Every completed build is kept under its commit SHA and can be deployed again
+without rebuilding. Only commits that a *Build & Deploy* run built have an
+image: not commits on PR branches (only the merge commit is built), not
+docs-only pushes, not intermediate commits of a multi-commit push, and not
+runs cancelled by a newer one. GHCR tags exist only for builds from commit
+`44972ce` on; attestations exist only where the *attest* job succeeded.
 
-1. Find the full commit SHA (`git log`, or the *Build & Deploy* run of that
-   commit). Optionally verify the image:
+1. Take the full commit SHA from a successful *Build & Deploy* run (its
+   *build* log prints `Pushed .../notify-proxy:<sha>`). Optionally verify
+   the image:
    ```bash
    gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:<sha> --repo muhkuh2005/notify-proxy
    ```
 2. Back up the `/data` volume (see [Backup](#backup)).
-3. Set `NOTIFY_PROXY_IMAGE` to the SHA tag in Coolify UI, e.g.
+3. Check that the older image supports the current login configuration.
+   Images from before commit `70f983d` know neither proxy login nor the
+   Google, GitLab and generic OIDC providers, and refuse to start without
+   `ADMIN_PASSWORD` in that case.
+4. Set `NOTIFY_PROXY_IMAGE` to the SHA tag in Coolify UI, e.g.
    `ghcr.io/muhkuh2005/notify-proxy:<sha>` (or the same tag on
    `REGISTRY_URL`).
-4. Redeploy the application in Coolify UI (or re-run the *deploy* job).
-5. Check `/health` and the image label:
+5. Redeploy the application in Coolify UI (or re-run the *deploy* job).
+6. Check `/health` and the image label:
    `docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' <container>`.
 
 While `NOTIFY_PROXY_IMAGE` is pinned to a SHA, later pushes to `main` still
@@ -188,9 +210,14 @@ follow `main` again, set `NOTIFY_PROXY_IMAGE` back to the `:main` tag and
 redeploy.
 
 Database schema: on start the app creates missing tables and adds missing
-columns; it never drops or rewrites them. An older image therefore usually
-runs on a newer database and ignores the extra columns, but nothing tests that
-combination. Restore the backup from step 2 if the older image misbehaves.
+columns; it never drops or rewrites them, and the database keeps the newer
+schema after a rollback. Nothing tests an older image against a newer schema.
+It fails where a newer column is `NOT NULL` without a database default: a
+database created from current models has such columns (for example
+`projects.event_filter`), and an older image that does not know them cannot
+insert rows into those tables. Restoring the step-2 backup does not help,
+because it has the same schema; the remedy is to roll forward again. Use the
+backup only if data was damaged.
 
 ## Rotating tokens
 
@@ -217,9 +244,12 @@ the audit log as `project.token_regenerated`.
 ### Pipeline secrets
 
 `COOLIFY_TOKEN` and `REGISTRY_PASS`: create the new credential in Coolify or
-the registry, update the GitHub secret, run the workflow manually to confirm,
-then revoke the old credential. If the app's own `COOLIFY_TOKEN` variable
-holds the same token, update it in Coolify UI as well and redeploy.
+the registry, update the GitHub secret, run the workflow manually from `main`
+to confirm, then revoke the old credential. Before revoking, update every
+other user of the old credential: if the app's own `COOLIFY_TOKEN` variable
+holds the same token, update it in Coolify UI and redeploy; if the Coolify
+server pulls from `REGISTRY_URL` with the same registry credential, update the
+server's registry login, otherwise the next pull fails.
 
 ## Authentication options
 
@@ -238,7 +268,9 @@ depends on the environment variables (**set in Coolify UI**):
   optionally `PROXY_AUTH_LOGOUT_URL`. The middleware and its labels are not
   part of `docker-compose.yaml`; they are **set in Coolify UI** or in the
   proxy configuration. Exclude `/webhook/*` and `/health` from forward auth,
-  otherwise Coolify's notifications and the healthcheck fail.
+  otherwise Coolify's notifications and external uptime checks fail. (The
+  compose healthcheck calls `localhost:8000` inside the container and does
+  not pass the proxy.)
 
 Proxy login has security requirements that the operator must meet (exact
 trusted address, header stripping, the shared `coolify` network). Read
@@ -247,19 +279,32 @@ before enabling it.
 
 ## Backup
 
-All state is in the `data` volume at `/data`: the SQLite database with
-projects, bots, destinations, users and the audit log. Coolify prefixes the
-volume name with the application's identifier; the actual name is shown in
+All state is in the `data` volume at `/data`: the SQLite database
+`notify-proxy.db` with projects, bots, destinations, users and the audit log.
+The volume's actual name on the server is chosen by Coolify; look it up in
 Coolify UI under the application's storages.
 
-- Back up the volume regularly and before every rollback. A consistent copy
-  of the running database can be taken with Python's SQLite backup API inside
-  the container:
-  ```bash
-  docker exec <container> python -c "import sqlite3; s = sqlite3.connect('/data/notify-proxy.db'); d = sqlite3.connect('/data/notify-proxy.backup.db'); s.backup(d); d.close()"
-  ```
-  then copy `/data/notify-proxy.backup.db` off the server.
-- If `TOKEN_ENCRYPTION_KEY` is set, back it up separately. Without the same
-  key the encrypted columns in a restored database cannot be read.
-- The backup contains bot tokens, webhook URLs and SMTP passwords (in plain
-  text when `TOKEN_ENCRYPTION_KEY` is not set). Store it like a secret.
+Back up regularly and before every rollback. The database runs in WAL mode,
+so do not copy `notify-proxy.db` alone while the app runs. Take a consistent
+copy with Python's SQLite backup API inside the container, copy it out and
+delete it in the container:
+
+```bash
+docker exec <container> python -c "import sqlite3; s = sqlite3.connect('/data/notify-proxy.db'); d = sqlite3.connect('/tmp/notify-proxy.backup.db'); s.backup(d); d.close()"
+docker cp <container>:/tmp/notify-proxy.backup.db ./notify-proxy.backup.db
+docker exec <container> rm /tmp/notify-proxy.backup.db
+```
+
+To restore: stop the application in Coolify UI, replace `notify-proxy.db` in
+the volume with the backup, delete `notify-proxy.db-wal` and
+`notify-proxy.db-shm` next to it if they exist, then start the application.
+Leftover WAL files would be replayed onto the restored database.
+
+- The backup contains bot tokens, webhook URLs and SMTP passwords, in plain
+  text unless the app runs with `TOKEN_ENCRYPTION_KEY`. Store it like a
+  secret.
+- If the container has `TOKEN_ENCRYPTION_KEY` (check with
+  `docker exec <container> env`; see the note in
+  [Setting up a new instance](#setting-up-a-new-instance)), back the key up
+  separately. Without the same key the encrypted columns in a restored
+  database cannot be read.
