@@ -186,6 +186,12 @@ def test_project_set_filter_missing_404(client, db):
     assert r.status_code == 404
 
 
+def test_filter_mode_str_is_its_value():
+    # Templates and log lines render the enum via str(); it must be the raw value.
+    assert str(FilterMode.errors_only) == "errors_only"
+    assert f"{FilterMode.off}" == "off"
+
+
 # ── Projects: set-default / unset-default ───────────────────────────────────
 def test_project_set_and_unset_default(client, db):
     other = _project(db, "old-default", is_default=True)

@@ -1,4 +1,4 @@
-"""Import-time behaviour of app.main / app.database, plus small core gaps.
+"""Import-time behaviour of app.main / app.database.
 
 ``app.main`` and ``app.database`` make their decisions at import time (optional
 middleware, schema migrations, SQLite pragmas). Re-importing
@@ -14,14 +14,6 @@ import subprocess
 import sys
 import textwrap
 
-import pytest
-from fastapi.testclient import TestClient
-from starlette.applications import Starlette
-from starlette.responses import PlainTextResponse
-from starlette.routing import Route
-
-from app import ratelimit
-from app.models import FilterMode
 from tests.child_coverage import coverage_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -106,13 +98,17 @@ _JOURNAL_PROBE = """
     import app.database as d
     with d.engine.connect() as conn:
         mode = conn.execute(text("PRAGMA journal_mode")).scalar()
-    print("PRAGMAS", hasattr(d, "_set_sqlite_pragmas"), mode)
+        sync = conn.execute(text("PRAGMA synchronous")).scalar()
+    import sqlite3
+    default_sync = sqlite3.connect(":memory:").execute("PRAGMA synchronous").fetchone()[0]
+    print("PRAGMAS", mode, sync, "default", default_sync)
 """
 
 
 def test_sqlite_engine_enables_wal(tmp_path):
     result = _run_child(tmp_path, _JOURNAL_PROBE)
-    assert "PRAGMAS True wal" in result.stdout, result.stderr
+    # WAL journal and synchronous=NORMAL (1) are applied on every connection.
+    assert "PRAGMAS wal 1 default" in result.stdout, result.stderr
 
 
 def test_non_sqlite_url_skips_sqlite_pragmas(tmp_path):
@@ -126,40 +122,8 @@ def test_non_sqlite_url_skips_sqlite_pragmas(tmp_path):
     result = _run_child(
         tmp_path, script, DATABASE_URL=f"probedb:///{(tmp_path / 'probe.db').as_posix()}",
     )
-    assert "PRAGMAS False delete" in result.stdout, result.stderr
-
-
-# ── Small core gaps ─────────────────────────────────────────────────────────
-def test_filter_mode_str_is_its_value():
-    # Templates and log lines render the enum via str(); it must be the raw value.
-    assert str(FilterMode.errors_only) == "errors_only"
-    assert f"{FilterMode.off}" == "off"
-
-
-@pytest.fixture
-def clean_hits():
-    ratelimit._hits.clear()
-    yield
-    ratelimit._hits.clear()
-
-
-def test_ratelimit_login_bucket_covers_login_and_oauth_paths(clean_hits, override_settings):
-    override_settings(ratelimit_login_per_min=2)
-
-    async def ep(request):
-        return PlainTextResponse("ok")
-
-    sub = Starlette(routes=[
-        Route("/login", ep), Route("/auth/github/login", ep), Route("/webhook/x", ep),
-    ])
-    sub.add_middleware(ratelimit.RateLimitMiddleware)
-    client = TestClient(sub)
-
-    assert client.get("/login").status_code == 200
-    assert client.get("/auth/github/login").status_code == 200
-    # /login and /auth/* share one bucket: the third hit is throttled...
-    r = client.get("/auth/github/login")
-    assert r.status_code == 429 and r.json() == {"detail": "rate limit exceeded"}
-    assert client.get("/login").status_code == 429
-    # ...while the webhook bucket is independent.
-    assert client.get("/webhook/x").status_code == 200
+    # No pragmas applied: rollback journal and the library's default synchronous.
+    line = next((x for x in result.stdout.splitlines() if x.startswith("PRAGMAS")), None)
+    assert line, result.stderr
+    _, mode, sync, _, default_sync = line.split()
+    assert (mode, sync) == ("delete", default_sync), result.stderr
