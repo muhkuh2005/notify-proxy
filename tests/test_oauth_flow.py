@@ -16,7 +16,7 @@ import types
 
 import pytest
 
-# Importing app.main triggers Base.metadata.create_all against the (unique) db.
+# Importing app.main migrates the (unique) db to the newest schema.
 import app.main  # noqa: F401  (side effect: create tables)
 from app import auth
 from app.database import SessionLocal

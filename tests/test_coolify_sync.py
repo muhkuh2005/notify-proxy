@@ -22,13 +22,14 @@ import httpx
 import pytest
 import respx
 
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal, engine
+from app.migrations import upgrade_to_head
 from app.models import Project
 from app.services import coolify_sync
 
 # Ensure tables exist for this unique test DB without importing app.main
-# (which would enforce ADMIN_PASSWORD side effects and create_all anyway).
-Base.metadata.create_all(bind=engine)
+# (which would enforce ADMIN_PASSWORD side effects and migrate anyway).
+upgrade_to_head(engine)
 
 BASE = "https://cf.example.test"
 

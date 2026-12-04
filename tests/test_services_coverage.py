@@ -14,11 +14,12 @@ import httpx
 import pytest
 import respx
 
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal, engine
+from app.migrations import upgrade_to_head
 from app.models import Project, Setting
 from app.services import coolify_sync, settings_store, verification
 
-Base.metadata.create_all(bind=engine)
+upgrade_to_head(engine)
 
 BASE = "https://cf.example.test"
 
