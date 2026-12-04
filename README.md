@@ -28,7 +28,7 @@ Open <http://localhost:8000/admin> and log in as `ADMIN_USER` / `ADMIN_PASSWORD`
 
 ### Prebuilt image
 
-Every push to `main` publishes the image to the GitHub Container Registry as `ghcr.io/muhkuh2005/notify-proxy:main` and `ghcr.io/muhkuh2005/notify-proxy:<commit-sha>` (linux/amd64). Each image carries two signed attestations: SLSA build provenance and a CycloneDX SBOM. Verify both with the GitHub CLI before you run an image:
+Every push to `main` that passes lint and tests publishes the image to the GitHub Container Registry as `ghcr.io/muhkuh2005/notify-proxy:main` and `ghcr.io/muhkuh2005/notify-proxy:<commit-sha>` (linux/amd64). Each image carries two signed attestations: SLSA build provenance and a CycloneDX SBOM. Verify both with the GitHub CLI before you run an image:
 
 ```bash
 gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:main --repo muhkuh2005/notify-proxy

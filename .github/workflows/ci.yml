@@ -6,9 +6,13 @@ on:
     paths-ignore:
       - "**/*.md"
   pull_request:
+  # Build & Deploy calls this workflow so a commit only ships after it passed.
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow names the caller when this runs via workflow_call, so the
+  # standalone run and the one inside Build & Deploy never cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
