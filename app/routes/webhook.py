@@ -1,12 +1,12 @@
 import asyncio
 import logging
-import os
 import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 
+from ..config import get_settings
 from ..database import get_db
 from ..models import Destination, DestinationType, FilterMode, Project
 from ..notifiers import telegram, ntfy, mattermost, slack, discord
@@ -15,9 +15,6 @@ from ..services import coolify_sync
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-COOLIFY_INCOMING_TOKEN: str | None = os.environ.get("COOLIFY_INCOMING_TOKEN") or None
-
 
 _ERROR_STATUSES = {"failed", "failed-with-errors", "error", "cancelled", "cancelled-by-user"}
 _ERROR_WORDS = {"fail", "failed", "error", "critical", "crash", "down", "timeout"}
@@ -299,9 +296,6 @@ def _to_slack(text: str) -> str:
     return re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], text)
 
 
-_RETRY_ATTEMPTS = max(1, int(os.environ.get("NOTIFY_RETRY_ATTEMPTS", "3")))
-
-
 class PermanentSendError(Exception):
     """A send failed for a reason that retrying can never fix (bad chat id,
     blocked bot). Raised by a factory to stop retries and disable the dest."""
@@ -332,23 +326,24 @@ def _telegram_factory(bot_token: str, chat_id: str, body: str):
 
 
 async def _retry_send(label: str, factory) -> bool:
-    """Call an async send factory up to _RETRY_ATTEMPTS times with exponential
+    """Call an async send factory up to NOTIFY_RETRY_ATTEMPTS times with exponential
     backoff. On exhaustion, log an ERROR so dropped notifications are findable.
     PermanentSendError is never retried — it propagates to the caller."""
-    for attempt in range(1, _RETRY_ATTEMPTS + 1):
+    attempts = get_settings().notify_retry_attempts
+    for attempt in range(1, attempts + 1):
         try:
             if await factory():
                 if attempt > 1:
-                    logger.info("notify recovered on attempt %d/%d: %s", attempt, _RETRY_ATTEMPTS, label)
+                    logger.info("notify recovered on attempt %d/%d: %s", attempt, attempts, label)
                 return True
-            logger.warning("notify attempt %d/%d failed: %s", attempt, _RETRY_ATTEMPTS, label)
+            logger.warning("notify attempt %d/%d failed: %s", attempt, attempts, label)
         except PermanentSendError:
             raise
         except Exception as exc:
-            logger.warning("notify attempt %d/%d errored (%s): %s", attempt, _RETRY_ATTEMPTS, exc, label)
-        if attempt < _RETRY_ATTEMPTS:
+            logger.warning("notify attempt %d/%d errored (%s): %s", attempt, attempts, exc, label)
+        if attempt < attempts:
             await asyncio.sleep(min(2 ** (attempt - 1), 10))
-    logger.error("notify DROPPED after %d attempts: %s", _RETRY_ATTEMPTS, label)
+    logger.error("notify DROPPED after %d attempts: %s", attempts, label)
     return False
 
 
@@ -457,9 +452,10 @@ async def receive_coolify_webhook(token: str, request: Request, db: Session = De
     # would accept any token and act as an open relay for anyone who knows the URL.
     # Constant-time compare on bytes: str compare_digest rejects non-ASCII input.
     # surrogateescape keeps undecodable bytes from the environment comparable.
-    if not COOLIFY_INCOMING_TOKEN or not secrets.compare_digest(
+    incoming_token = get_settings().coolify_incoming_token
+    if not incoming_token or not secrets.compare_digest(
             token.encode("utf-8", "surrogateescape"),
-            COOLIFY_INCOMING_TOKEN.encode("utf-8", "surrogateescape")):
+            incoming_token.encode("utf-8", "surrogateescape")):
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)

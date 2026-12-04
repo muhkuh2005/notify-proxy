@@ -273,11 +273,11 @@ def test_dispatch_disables_dest_on_permanent_error(db, monkeypatch):
     assert db.get(Destination, d.id).enabled is False  # no longer retried
 
 
-def test_dispatch_transient_error_keeps_dest_enabled(db, monkeypatch):
+def test_dispatch_transient_error_keeps_dest_enabled(db, monkeypatch, override_settings):
     async def flaky(*a, **k):
         return False, "429 Too Many Requests"
     monkeypatch.setattr("app.notifiers.telegram.send_detail", flaky)
-    monkeypatch.setattr(webhook, "_RETRY_ATTEMPTS", 1)
+    override_settings(notify_retry_attempts=1)
 
     p = _project(db, "d-trans")
     b = Bot(name="d-trans-b", type=DestinationType.telegram, telegram_bot_token="t")
