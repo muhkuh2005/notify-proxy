@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass, field
 
 import httpx
 from sqlalchemy.orm import Session
@@ -47,71 +48,94 @@ async def _build_env_project_map(client: httpx.AsyncClient) -> dict[int, str]:
     return mapping
 
 
-async def sync_projects(db: Session) -> dict:
-    created: list[str] = []
-    updated: list[str] = []
-    skipped: list[str] = []
+@dataclass
+class _SyncResult:
+    """Project names per outcome, in the order they were synced."""
 
+    created: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {"created": self.created, "updated": self.updated, "skipped": self.skipped}
+
+
+async def _fetch_inventory() -> tuple[list[dict], list[dict], dict[int, str]]:
+    """Returns (applications, servers, {environment_id: project_name}) from Coolify."""
     async with httpx.AsyncClient() as client:
         apps = await _get(client, "applications")
         servers = await _get(client, "servers")
         env_project_map = await _build_env_project_map(client)
+    return apps, servers, env_project_map
 
+
+def _resource_identity(resource: dict) -> tuple[str, str]:
+    """Returns (uuid, name) of a Coolify resource; the uuid stands in for a missing name."""
+    uuid = resource.get("uuid") or resource.get("id", "")
+    return uuid, resource.get("name") or uuid
+
+
+def _sync_application(db: Session, app: dict, env_project_map: dict[int, str], result: _SyncResult) -> None:
+    uuid, name = _resource_identity(app)
+    if not uuid or not name:
+        return
+    env_id = app.get("environment_id")
+    coolify_project_name = env_project_map.get(env_id, "") if env_id else ""
+
+    p = db.query(Project).filter(Project.coolify_uuid == uuid).first()
+    if not p:
+        p = db.query(Project).filter(Project.name == name).first()
+    if not p:
+        db.add(Project(name=name, coolify_uuid=uuid, coolify_project_name=coolify_project_name or None))
+        result.created.append(name)
+        return
+
+    changed = False
+    if not p.coolify_uuid:
+        p.coolify_uuid = uuid
+        changed = True
+    if coolify_project_name and p.coolify_project_name != coolify_project_name:
+        p.coolify_project_name = coolify_project_name
+        changed = True
+    (result.updated if changed else result.skipped).append(name)
+
+
+def _sync_server(db: Session, srv: dict, result: _SyncResult) -> None:
+    uuid, name = _resource_identity(srv)
+    if not uuid or not name:
+        return
+    server_project_name = f"{name} (server)"
+
+    p = db.query(Project).filter(Project.coolify_server_uuid == uuid).first()
+    if not p:
+        p = db.query(Project).filter(Project.name == server_project_name).first()
+    if not p:
+        db.add(Project(name=server_project_name, coolify_server_uuid=uuid))
+        result.created.append(server_project_name)
+        return
+
+    if not p.coolify_server_uuid:
+        p.coolify_server_uuid = uuid
+        result.updated.append(server_project_name)
+    else:
+        result.skipped.append(server_project_name)
+
+
+async def sync_projects(db: Session) -> dict:
+    apps, servers, env_project_map = await _fetch_inventory()
+
+    result = _SyncResult()
     try:
-        # Sync applications
         for app in apps:
-            uuid = app.get("uuid") or app.get("id", "")
-            name = app.get("name") or uuid
-            if not uuid or not name:
-                continue
-            env_id = app.get("environment_id")
-            coolify_project_name = env_project_map.get(env_id, "") if env_id else ""
-
-            p = db.query(Project).filter(Project.coolify_uuid == uuid).first()
-            if not p:
-                p = db.query(Project).filter(Project.name == name).first()
-            if p:
-                changed = False
-                if not p.coolify_uuid:
-                    p.coolify_uuid = uuid
-                    changed = True
-                if coolify_project_name and p.coolify_project_name != coolify_project_name:
-                    p.coolify_project_name = coolify_project_name
-                    changed = True
-                if changed:
-                    updated.append(name)
-                else:
-                    skipped.append(name)
-            else:
-                db.add(Project(name=name, coolify_uuid=uuid, coolify_project_name=coolify_project_name or None))
-                created.append(name)
-
-        # Sync servers
+            _sync_application(db, app, env_project_map, result)
         for srv in servers:
-            uuid = srv.get("uuid") or srv.get("id", "")
-            name = srv.get("name") or uuid
-            if not uuid or not name:
-                continue
-            server_project_name = f"{name} (server)"
-            p = db.query(Project).filter(Project.coolify_server_uuid == uuid).first()
-            if not p:
-                p = db.query(Project).filter(Project.name == server_project_name).first()
-            if p:
-                if not p.coolify_server_uuid:
-                    p.coolify_server_uuid = uuid
-                    updated.append(server_project_name)
-                else:
-                    skipped.append(server_project_name)
-            else:
-                db.add(Project(name=server_project_name, coolify_server_uuid=uuid))
-                created.append(server_project_name)
-
+            _sync_server(db, srv, result)
         db.commit()
     except Exception:
         db.rollback()
         raise
 
-    return {"created": created, "updated": updated, "skipped": skipped}
+    return result.as_dict()
 
 
 async def get_deployment_info(deployment_uuid: str) -> dict | None:
