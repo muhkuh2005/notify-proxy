@@ -277,6 +277,7 @@ def _raising_dispatch_setup(db, monkeypatch, name, **project_kw):
         sent.append(a)
         return True
     monkeypatch.setattr("app.notifiers.ntfy.send", ok)
+    monkeypatch.setattr("app.notifiers.telegram.send_detail", ok)  # never hit the network
 
     def broken_factory(*a, **k):
         raise RuntimeError("factory bug token=SECRET")
