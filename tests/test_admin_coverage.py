@@ -354,6 +354,15 @@ def test_destination_add_email_passes_smtp_settings(client, db, net):
     assert db.query(Destination).one().email_to == "to@x"
 
 
+def test_destination_add_slack_test_message_uses_mrkdwn(client, db, net):
+    # Slack renders *bold*; Markdown's **bold** would show the asterisks.
+    p = _project(db)
+    b = _bot(db, "b", DestinationType.slack, slack_url="https://hooks.slack/x")
+    _post(client, f"/admin/projects/{p.id}/destinations/add", {"bot_id": b.id})
+    text = net.args("slack.send")[0][1]
+    assert "*notify-proxy*" in text and "**" not in text
+
+
 @pytest.mark.parametrize("bot_type", [DestinationType.slack, DestinationType.discord])
 def test_destination_add_webhook_bot_without_url_is_not_tested(client, db, net, bot_type):
     p = _project(db)

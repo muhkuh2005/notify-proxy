@@ -249,7 +249,7 @@ async def destination_add(
     if bot.type == DestinationType.mattermost and dest.mattermost_channel_id:
         ok = await mattermost.send(bot.mattermost_url, bot.mattermost_token, dest.mattermost_channel_id, _TEST_MD)
     elif bot.type == DestinationType.slack and bot.slack_url:
-        ok = await slack.send(bot.slack_url, _TEST_MD)
+        ok = await slack.send(bot.slack_url, _TEST_MD.replace("**", "*"))  # Slack mrkdwn bold
     elif bot.type == DestinationType.discord and bot.discord_url:
         ok = await discord.send(bot.discord_url, _TEST_MD)
     elif bot.type == DestinationType.email and bot.smtp_host and bot.smtp_from and dest.email_to:

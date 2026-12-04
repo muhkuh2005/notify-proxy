@@ -10,7 +10,25 @@ from app.routes.webhook import (
     _resolve_version,
     _short_commit,
     _strip_html,
+    _to_slack,
 )
+
+
+def test_to_slack_converts_to_mrkdwn():
+    html = '<b>Title</b> <i>x</i> <code>c</code> <a href="https://e.example">link</a>'
+    assert _to_slack(html) == "*Title* x `c` <https://e.example|link>"
+
+
+def test_to_slack_stray_angle_bracket_keeps_the_link():
+    body = 'Env: prod <eu\nURL: <a href="https://x.example">https://x.example</a>'
+    assert _to_slack(body) == "Env: prod <eu\nURL: <https://x.example|https://x.example>"
+
+
+def test_to_slack_only_links_plain_http_urls():
+    # A non-http "URL" must not become a Slack control sequence like <!channel>.
+    assert _to_slack('<a href="!channel">!channel</a>') == "!channel"
+    assert _to_slack('<a href="https://x/a|b">t</a>') == "t"
+    assert _to_slack('<a href="https://x.example">a>b</a>') == "<https://x.example|a&gt;b>"
 
 
 class TestClassify:

@@ -1,0 +1,11 @@
+{
+  "success": false,
+  "message": "Scheduled task failed",
+  "event": "task_failed",
+  "task_name": "nightly-report",
+  "task_uuid": "task-uuid-0001",
+  "output": "php artisan report:nightly exited with code 1",
+  "consecutive_failures": 2,
+  "application_uuid": "app-uuid-shop-api",
+  "url": "https://coolify.example.com/project/p1/environment/e1/application/app-uuid-shop-api/tasks/task-uuid-0001"
+}
