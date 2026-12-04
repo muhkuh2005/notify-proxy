@@ -7,13 +7,16 @@ checks them against the `app` service's compose environment, so the two do
 not drift apart again.
 
 Recognised reads: `os.environ.get/[...]`, `os.getenv`, bare `environ`, a
-parameter named `env` (an injected os.environ), `_env_flag(env, "X")`,
-`OIDC_<NAME>_` reads via `prefix + "X"`, and `get_setting(db, "x")` (falls
-back to the upper-cased env var).
+name `env` or attribute `.env` (`Settings.env`, an os.environ copy),
+`env_flag(env, "X")`, `OIDC_<NAME>_` reads via `prefix + "X"`, and
+`get_setting(db, "x")` (falls back to the upper-cased env var).
 """
 import ast
+import dataclasses
 import re
 from pathlib import Path
+
+from app.config import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = ROOT / "app"
@@ -29,6 +32,8 @@ FIXED_IN_COMPOSE = {"DATABASE_URL"}
 
 def _is_env_mapping(node: ast.expr) -> bool:
     if isinstance(node, ast.Attribute):
+        if node.attr == "env":
+            return True
         return node.attr == "environ" and isinstance(node.value, ast.Name) and node.value.id == "os"
     return isinstance(node, ast.Name) and node.id in ("env", "environ")
 
@@ -55,7 +60,7 @@ def _env_key(node: ast.AST) -> ast.expr | None:
         if func.attr == "getenv" and isinstance(func.value, ast.Name) and func.value.id == "os":
             return node.args[0]
     name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-    if name == "_env_flag" and len(node.args) == 2:
+    if name in ("env_flag", "_env_flag") and len(node.args) == 2:
         return node.args[1]
     if name == "get_setting" and len(node.args) >= 2:
         key = node.args[1]
@@ -105,10 +110,14 @@ def compose_app_environment() -> dict[str, str]:
 
 
 def test_scanner_finds_known_settings():
-    # Guards against the scanner or the compose parser silently matching nothing.
+    # Guards against the scanner or the compose parser silently matching nothing,
+    # e.g. after a refactor renames the helpers it recognises.
     found = env_names_read_by_app()
-    assert {"TOKEN_ENCRYPTION_KEY", "DATABASE_URL", "PROXY_AUTH_ENABLED",
-            "OIDC_AUTHENTIK_SCOPE", "GITHUB_CLIENT_ID", "VERIFICATION_BOT_TOKEN"} <= found
+    settings_vars = {f.name.upper() for f in dataclasses.fields(Settings) if f.name != "env"}
+    assert settings_vars <= found, f"scanner misses Settings fields: {sorted(settings_vars - found)}"
+    assert {"OIDC_AUTHENTIK_SCOPE", "OIDC_AUTHENTIK_TRUST_EMAIL", "GITHUB_CLIENT_ID",
+            "MICROSOFT_TENANT", "GITLAB_BASE_URL"} <= found
+    assert len(found) >= 40  # 40 variables are read as of this test
     assert {"TOKEN_ENCRYPTION_KEY", "ADMIN_PASSWORD"} <= compose_app_environment().keys()
 
 
