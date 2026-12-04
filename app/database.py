@@ -4,7 +4,9 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:////data/notify-proxy.db")
+from .config import get_settings
+
+DATABASE_URL = get_settings().database_url
 
 
 def check_sqlite_path(url: str) -> None:
