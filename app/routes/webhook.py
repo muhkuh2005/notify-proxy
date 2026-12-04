@@ -276,14 +276,27 @@ def _to_slack(text: str) -> str:
     """Convert the internal HTML-ish body to Slack mrkdwn.
 
     Slack renders ``*bold*`` and ``<url|text>``; it shows Markdown's ``**x**``
-    and ``[x](url)`` literally. Unknown tags are dropped before the links are
-    built, so the ``<url|text>`` output survives.
+    and ``[x](url)`` literally. Links become placeholders while leftover tags
+    are stripped (same order as :func:`_to_markdown`), so the ``<url|text>``
+    output survives. Only plain http(s) URLs become links: anything else could
+    form a Slack control sequence such as ``<!channel>`` and is sent as text.
     """
     import re
-    text = re.sub(r"<(?!/?(?:b|code|a)\b)[^>]+>", "", text)
+    links: list[str] = []
+
+    def _link(m: re.Match) -> str:
+        url, label = m.group(1), m.group(2)
+        if re.fullmatch(r"https?://[^\s|<>]+", url):
+            links.append(f"<{url}|{label.replace('>', '&gt;')}>")
+        else:
+            links.append(label)
+        return f"\x00{len(links) - 1}\x00"
+
+    text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', _link, text)
     text = text.replace("<b>", "*").replace("</b>", "*")
     text = text.replace("<code>", "`").replace("</code>", "`")
-    return re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"<\1|\2>", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], text)
 
 
 _RETRY_ATTEMPTS = max(1, int(os.environ.get("NOTIFY_RETRY_ATTEMPTS", "3")))

@@ -119,9 +119,11 @@ def db():
     finally:
         app.dependency_overrides.pop(get_db, None)
         s.rollback()
-        s.query(Destination).delete()
-        s.query(Bot).delete()
-        s.query(Project).delete()
+        # Remove only what this module created.
+        proj = s.query(Project).filter(Project.name == PROJECT).first()
+        if proj:
+            s.delete(proj)  # cascades to its destinations
+        s.query(Bot).filter(Bot.name.like("c-%")).delete(synchronize_session=False)
         s.commit()
         s.close()
 
@@ -168,6 +170,8 @@ def smtp(monkeypatch):
 def project(db):
     """One project wired to one destination per channel. It matches the
     fixtures by application UUID, by server UUID and as the default project."""
+    # backup_success reaches this project only as the default one.
+    db.query(Project).update({Project.is_default: False})
     p = Project(name=PROJECT, coolify_uuid=APP_UUID, coolify_server_uuid=SERVER_UUID, is_default=True)
     db.add(p)
     db.commit()
