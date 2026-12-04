@@ -94,7 +94,8 @@ def test_dispatch_errors_only_filters_clean(db):
 
 
 def test_dispatch_errors_only_drops_success_with_error_like_message(db):
-    p = _project(db, "d-eo-words", fm=FilterMode.errors_only); b = _bot(db, "d-eo-w-b")
+    p = _project(db, "d-eo-words", fm=FilterMode.errors_only)
+    b = _bot(db, "d-eo-w-b")
     _dest(db, p, b)
     ok = {"event": "deployment_success", "message": "download finished"}
     assert _run(p.id, ok, db) == []
@@ -109,7 +110,8 @@ def test_dispatch_ntfy_success_with_error_like_message_is_not_alarmed(db, monkey
         calls.append(k)
         return True
     monkeypatch.setattr("app.notifiers.ntfy.send", rec)
-    p = _project(db, "d-prio-words"); b = _bot(db, "d-prio-w-b")
+    p = _project(db, "d-prio-words")
+    b = _bot(db, "d-prio-w-b")
     _dest(db, p, b)
     _run(p.id, {"event": "deployment_success", "message": "download finished"}, db)
     assert calls[-1]["priority"] == 3 and calls[-1]["tags"] == ["white_check_mark"]
