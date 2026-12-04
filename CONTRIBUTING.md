@@ -57,16 +57,19 @@ make lock PIP_COMPILE_ARGS="-P starlette"    # also moves one transitive package
 ```
 
 `make lock` runs [pip-tools](https://pip-tools.pypa.io) (`pip-compile
---generate-hashes --strip-extras`) in its own `.lock-venv/` on Python 3.12, the
-oldest supported version, so the locks install on 3.12 and 3.14 alike. If
-`python3.12` is not on your `PATH`, pass it: `make lock
-LOCK_PYTHON=/path/to/python3.12`. The dev lock is constrained to the runtime
-lock, so both resolve shared packages to the same versions. Commit the `.in`
-and `.txt` changes together and keep the lock diff limited to what you meant to
-change.
+--generate-hashes --strip-extras --allow-unsafe`) in its own `.lock-venv/` on
+Python 3.12, the oldest supported version. If `python3.12` is not on your
+`PATH`, pass it: `make lock LOCK_PYTHON=/path/to/python3.12`. The dev lock is
+constrained to the runtime lock, so both resolve shared packages to the same
+versions. Commit the `.in` and `.txt` changes together and keep the lock diff
+limited to what you meant to change.
 
-Dependabot reads the same files and regenerates both locks in its pull
-requests.
+pip-compile writes the packages the machine it runs on needs, without
+platform markers. Run `make lock` on Linux, the platform of CI and the Docker
+image. The locks install on Linux and macOS; on Windows, use WSL.
+
+Dependabot reads the same files, proposes updates for direct and transitive
+packages, and regenerates both locks in its pull requests.
 
 ## Pull requests
 
