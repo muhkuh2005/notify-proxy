@@ -532,3 +532,64 @@ def test_callback_keeps_id_token_claims_when_userinfo_fetch_fails(monkeypatch, d
 
     user = db.query(User).filter(User.provider == "microsoft").first()
     assert user.name == "Ms User" and user.email == "ms@corp.example.com"
+
+
+# ── oauth_callback: partial GitHub profiles ─────────────────────────────────
+def _with_existing_admin(db):
+    """Keep the first-user-becomes-admin rule out of the way."""
+    db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
+    db.commit()
+
+
+def test_callback_github_name_falls_back_to_login(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
+    _with_existing_admin(db)
+    client = _FakeClient(token={"access_token": "t"},
+                         responses={"user": {"id": 8, "login": "octo", "email": "o@example.com"}})
+    _patch_client(monkeypatch, client)
+
+    asyncio.run(auth_routes.oauth_callback("github", _fake_request(), db))
+
+    user = db.query(User).filter(User.provider_sub == "8").one()
+    assert user.name == "octo" and user.email == "o@example.com"
+
+
+def test_callback_github_non_list_emails_response_logs_in_without_email(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
+    _with_existing_admin(db)
+    client = _FakeClient(token={"access_token": "t"}, responses={
+        "user": {"id": 9, "login": "nomail", "email": None},
+        "user/emails": {"message": "Resource not accessible by integration"},
+    })
+    _patch_client(monkeypatch, client)
+
+    req = _fake_request()
+    resp = asyncio.run(auth_routes.oauth_callback("github", req, db))
+
+    assert resp.headers["location"] == "/pending"
+    user = db.query(User).filter(User.provider_sub == "9").one()
+    assert user.email is None and req.session["uid"] == user.id
+
+
+def test_callback_github_emails_endpoint_failure_keeps_profile_and_logs_in(monkeypatch, db, caplog, override_settings):
+    # The profile already yielded a subject when /user/emails fails: the
+    # login goes through with the fields read so far and no email.
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
+    _with_existing_admin(db)
+    client = _FakeClient(token={"access_token": "t"},
+                         responses={"user": {"id": 10, "login": "half", "name": "Half", "email": None}})
+    _patch_client(monkeypatch, client)
+
+    req = _fake_request()
+    with caplog.at_level("WARNING", logger="app.routes.auth"):
+        resp = asyncio.run(auth_routes.oauth_callback("github", req, db))
+
+    assert client.calls == ["user", "user/emails"]
+    assert resp.headers["location"] == "/pending"
+    user = db.query(User).filter(User.provider_sub == "10").one()
+    assert user.name == "Half" and user.email is None
+    assert req.session["uid"] == user.id
+    assert any("oauth userinfo failed for github" in r.getMessage() for r in caplog.records)
