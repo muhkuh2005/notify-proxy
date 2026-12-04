@@ -41,6 +41,8 @@ jobs:
     name: Docker image smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - name: Build the image and smoke-test it

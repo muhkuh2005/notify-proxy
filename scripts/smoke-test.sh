@@ -3,17 +3,19 @@
 # serves: /health answers {"status": "ok"}, /admin accepts the admin password
 # and rejects a request without credentials. Used by `make smoke` and by CI.
 #
-#   IMAGE       tag to build and run (default notify-proxy:smoke)
-#   SKIP_BUILD  set to 1 to test an already built IMAGE
-#   WAIT_SECS   how long to wait for /health (default 60)
+# Needs docker (with a local daemon: the port is published on 127.0.0.1) and
+# curl on the host.
+#
+#   SMOKE_IMAGE      test this already built image instead of building one
+#   SMOKE_WAIT_SECS  how long to wait for /health (default 60)
 set -euo pipefail
 
-IMAGE="${IMAGE:-notify-proxy:smoke}"
-WAIT_SECS="${WAIT_SECS:-60}"
+WAIT_SECS="${SMOKE_WAIT_SECS:-60}"
 ADMIN_USER=admin
 RUN_ID="notify-proxy-smoke-$$-${RANDOM}"
 CONTAINER="${RUN_ID}"
 VOLUME="${RUN_ID}"
+IID_FILE=""
 started=0
 passed=0
 
@@ -32,6 +34,12 @@ cleanup() {
     docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
   fi
   docker volume rm -f "${VOLUME}" >/dev/null 2>&1 || true
+  if [ -n "${IID_FILE}" ]; then
+    # Drop the untagged image this run built (the build cache stays). Without
+    # -f, an image that also carries a tag is left alone.
+    [ ! -s "${IID_FILE}" ] || docker rmi "$(cat "${IID_FILE}")" >/dev/null 2>&1 || true
+    rm -f "${IID_FILE}"
+  fi
 }
 trap cleanup EXIT
 
@@ -43,8 +51,13 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
   echo "::add-mask::${ADMIN_PASSWORD}"
 fi
 
-if [ "${SKIP_BUILD:-0}" != 1 ]; then
-  docker build -t "${IMAGE}" .
+if [ -n "${SMOKE_IMAGE:-}" ]; then
+  IMAGE="${SMOKE_IMAGE}"
+else
+  # Run the image by ID, not by a shared tag that a parallel build could move.
+  IID_FILE="$(mktemp)"
+  docker build --iidfile "${IID_FILE}" .
+  IMAGE="$(cat "${IID_FILE}")"
 fi
 
 # A fresh named volume for /data, so the SQLite file is created the same way
@@ -70,21 +83,26 @@ if [ -z "${PORT}" ]; then
 fi
 BASE="http://127.0.0.1:${PORT}"
 
+# --noproxy: an http_proxy from the environment must not catch 127.0.0.1.
+http() {
+  curl --noproxy '*' -sS --max-time 5 "$@"
+}
+
 echo "Waiting up to ${WAIT_SECS}s for ${BASE}/health ..."
 deadline=$((SECONDS + WAIT_SECS))
 body=""
-until body="$(curl -fsS --max-time 2 "${BASE}/health" 2>/dev/null)"; do
+until body="$(http -f "${BASE}/health" 2>/dev/null)"; do
   running || fail "container exited before /health answered"
   [ "${SECONDS}" -lt "${deadline}" ] || fail "/health did not answer within ${WAIT_SECS}s"
   sleep 1
 done
 
-python3 -c 'import json, sys; sys.exit(json.loads(sys.argv[1]).get("status") != "ok")' "${body}" \
+echo "${body}" | grep -Eq '"status" *: *"ok"' \
   || fail "/health returned ${body}, expected {\"status\": \"ok\"}"
 echo "ok: /health -> ${body}"
 
 status_of() {
-  curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$@"
+  http -o /dev/null -w '%{http_code}' "$@" || true
 }
 
 # Credentials go to curl on stdin (-K -) so they stay out of the process list.

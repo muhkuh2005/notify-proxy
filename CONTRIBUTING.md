@@ -9,7 +9,7 @@ Debian/Ubuntu also `python3-venv` (`sudo apt install python3-venv`). If
 `python3` is older than 3.12, pick the interpreter: `make install
 VENV_PYTHON=python3.12`. No other
 services: the app uses a local SQLite file. Docker is only needed for
-`make build` and `make smoke`.
+`make build` and `make smoke` (which also needs `curl`).
 
 ```bash
 make install   # python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
