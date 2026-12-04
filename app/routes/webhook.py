@@ -424,8 +424,10 @@ async def receive_coolify_webhook(token: str, request: Request, db: Session = De
     # Require a configured incoming token. Without one, this central endpoint
     # would accept any token and act as an open relay for anyone who knows the URL.
     # Constant-time compare on bytes: str compare_digest rejects non-ASCII input.
+    # surrogateescape keeps undecodable bytes from the environment comparable.
     if not COOLIFY_INCOMING_TOKEN or not secrets.compare_digest(
-            token.encode(), COOLIFY_INCOMING_TOKEN.encode()):
+            token.encode("utf-8", "surrogateescape"),
+            COOLIFY_INCOMING_TOKEN.encode("utf-8", "surrogateescape")):
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)
