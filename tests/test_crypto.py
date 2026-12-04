@@ -7,8 +7,8 @@ from app.database import SessionLocal
 from app.models import Bot, DestinationType
 
 
-def test_roundtrip_with_key(monkeypatch):
-    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+def test_roundtrip_with_key(override_settings):
+    override_settings(token_encryption_key=Fernet.generate_key().decode())
     t = EncryptedText()
     enc = t.process_bind_param("secret-token", None)
     assert enc != "secret-token"                               # stored as ciphertext
@@ -16,16 +16,16 @@ def test_roundtrip_with_key(monkeypatch):
     assert t.process_result_value("legacy-plain", None) == "legacy-plain"  # legacy passthrough
 
 
-def test_passthrough_without_key(monkeypatch):
-    monkeypatch.delenv("TOKEN_ENCRYPTION_KEY", raising=False)
+def test_passthrough_without_key(override_settings):
+    override_settings(token_encryption_key="")
     t = EncryptedText()
     assert t.process_bind_param("x", None) == "x"
     assert t.process_result_value("x", None) == "x"
     assert t.process_bind_param(None, None) is None
 
 
-def test_bot_token_is_ciphertext_in_db(monkeypatch):
-    monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+def test_bot_token_is_ciphertext_in_db(override_settings):
+    override_settings(token_encryption_key=Fernet.generate_key().decode())
     db = SessionLocal()
     try:
         bot = Bot(name="enc-bot", type=DestinationType.telegram, telegram_bot_token="1234:SECRET")
