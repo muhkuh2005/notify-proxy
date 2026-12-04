@@ -304,8 +304,9 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 def _is_cross_site(request: Request) -> bool:
     """True for a browser request that another site triggered (v5.0.0-3.5.1).
 
-    The proxy's login cookie rides along on every request, so a state-changing
-    request must prove it comes from this origin.
+    Browsers attach Basic credentials, the OAuth session cookie and the proxy's
+    login cookie to cross-site requests alike, so a state-changing request must
+    prove it comes from this origin.
     """
     if getattr(request, "method", "GET").upper() in _SAFE_METHODS:
         return False
@@ -318,6 +319,17 @@ def _is_cross_site(request: Request) -> bool:
     return False  # no browser metadata: not a browser, so no CSRF
 
 
+def reject_cross_site(request: Request) -> None:
+    """403 for a cross-site state-changing request, in every auth mode.
+
+    Runs first in every require_* guard, before any credential check, so a
+    forged request neither acts nor opens a Basic login prompt. Routes without
+    a guard (`/webhook/*`, `/health`) are server-to-server and not checked.
+    """
+    if _is_cross_site(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
+
+
 def _proxy_user(request: Request, db: Session) -> User | None:
     """The user the trusted proxy asserts, created or updated on the fly."""
     if not _from_trusted_proxy(request):
@@ -326,8 +338,6 @@ def _proxy_user(request: Request, db: Session) -> User | None:
     sub = _header(request, settings.proxy_auth_uid_header)
     if not sub:
         return None
-    if _is_cross_site(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
     email = _header(request, settings.proxy_auth_email_header)
     name = _header(request, settings.proxy_auth_name_header)
     u = db.query(User).filter(User.provider == PROXY_PROVIDER, User.provider_sub == sub).first()
@@ -365,6 +375,7 @@ def require_login(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """Any authenticated principal (used for the 'pending approval' page)."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -379,6 +390,7 @@ def require_user(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """An approved user (or admin). Pending -> /pending, blocked -> 403."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -396,6 +408,7 @@ def require_admin(
     db: Session = Depends(get_db),
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)

@@ -180,11 +180,23 @@ Security requirements (operator responsibility):
 - Coolify cannot log in, so `/webhook/*` and `/health` must bypass forward auth.
 - Authentik users can change their own email, so the header email is unverified
   unless you set `PROXY_AUTH_TRUST_EMAIL=true`.
-- State-changing requests (POST) with a cross-site `Sec-Fetch-Site` or a foreign
-  `Origin` are rejected with 403, because the proxy's login cookie is sent with
-  every request.
+- Cross-site protection applies to proxy login as to every other mode (see
+  [Cross-site requests](#cross-site-requests)).
 
 Proxy-only mode needs neither `SESSION_SECRET` nor `ADMIN_PASSWORD`.
+
+### Cross-site requests
+
+Browsers send Basic credentials, the OAuth session cookie and the proxy's login
+cookie with requests that another site triggers. In every auth mode, a
+state-changing request (anything but `GET`, `HEAD`, `OPTIONS`) to the admin UI
+is therefore rejected with 403 when its `Sec-Fetch-Site` is not `same-origin`
+or `none`, or, without that header, when its `Origin` differs from the `Host`
+header. Requests without either header (scripts, `curl`) are not browsers and
+pass. `/webhook/*` and `/health` are not checked.
+
+Behind a reverse proxy, forward the original `Host` header (Traefik and Caddy
+do by default); otherwise older browsers that send only `Origin` are rejected.
 
 ## Endpoints
 
