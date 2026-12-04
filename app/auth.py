@@ -253,7 +253,10 @@ _basic = HTTPBasic(auto_error=False)
 
 def _basic_admin() -> User:
     """A transient (unsaved) admin user representing the Basic-auth operator."""
-    return User(id=None, provider="basic", provider_sub="admin", name=get_settings().admin_user, role="admin", status="approved")
+    return User(
+        id=None, provider="basic", provider_sub="admin", name=get_settings().admin_user,
+        role="admin", status="approved",
+    )
 
 
 def _check_basic(credentials: HTTPBasicCredentials | None) -> User:
