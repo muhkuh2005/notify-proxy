@@ -218,5 +218,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table, _create in reversed(_TABLES):
-        op.drop_table(table)
+    # This revision adopted databases that already held data; undoing it
+    # would mean dropping every table. Refuse instead of wiping the data.
+    raise RuntimeError(
+        "Downgrading below 0001_baseline would drop every table and all data. "
+        "Delete the database file instead if that is really what you want."
+    )

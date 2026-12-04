@@ -82,19 +82,19 @@ database differs from the models in ways that are not part of your change):
 
 ```bash
 rm -f /tmp/np-migrate.db
-export DATABASE_URL=sqlite:////tmp/np-migrate.db
-.venv/bin/alembic upgrade head                        # fresh DB at the current head
-.venv/bin/alembic revision --autogenerate -m "add foo to projects"
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic upgrade head   # fresh DB at head
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic revision --autogenerate -m "add foo to projects"
 ```
 
-The CLI runs `ruff check --fix` on the new file. Review it before committing:
+The CLI sorts the new file's imports with ruff. Review it before committing:
 autogenerate misses some changes (e.g. renames). Changing a column's type or
 constraints needs a table rebuild on SQLite; autogenerate writes those changes
 as `with op.batch_alter_table(...)`, which does that. Add a test in
 `tests/test_migrations.py` for anything that touches existing rows. `make test`
 fails while a model change has no matching revision.
 
-Downgrading below `0001_baseline` drops every table, data included.
+`0001_baseline` cannot be downgraded: it adopted databases that already held
+data, and undoing it would drop every table.
 
 ## Pull requests
 

@@ -25,8 +25,9 @@ def _run(connection) -> None:
 _connection = context.config.attributes.get("connection")
 if _connection is None:
     from app.database import engine
+    from app.migrations import locked_connection
 
-    with engine.begin() as _connection:
+    with locked_connection(engine) as _connection:
         _run(_connection)
 else:
     _run(_connection)

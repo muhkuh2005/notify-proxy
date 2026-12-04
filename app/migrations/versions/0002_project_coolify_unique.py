@@ -31,7 +31,8 @@ def _index_name(column: str) -> str:
 
 def _is_unique(inspector, column: str) -> bool:
     constraints = inspector.get_unique_constraints("projects")
-    indexes = [ix for ix in inspector.get_indexes("projects") if ix["unique"]]
+    # Auto indexes too: a column-level `UNIQUE` shows up only as one of those.
+    indexes = [ix for ix in inspector.get_indexes("projects", include_auto_indexes=True) if ix["unique"]]
     return any(c["column_names"] == [column] for c in constraints + indexes)
 
 
@@ -59,11 +60,10 @@ def upgrade() -> None:
             "Cannot make the Coolify UUIDs of projects unique: "
             + "; ".join(problems)
             + ". Clear the value (set it to NULL) on all but one project of each "
-            "group, or delete the extra projects, then start notify-proxy again. "
-            "Nothing was deleted. The image has no sqlite3 CLI; with the data volume "
-            "mounted, for example: python -c \"import sqlite3; c = sqlite3.connect("
-            "'/data/notify-proxy.db'); c.execute('UPDATE projects SET <column> = NULL "
-            "WHERE id = <id>'); c.commit()\""
+            "group, then start notify-proxy again. Nothing was deleted. The image has "
+            "no sqlite3 CLI; with the data volume mounted, for example: python -c "
+            f"\"import sqlite3; c = sqlite3.connect('{bind.engine.url.database}'); "
+            "c.execute('UPDATE projects SET <column> = NULL WHERE id = <id>'); c.commit()\""
         )
 
     for column in missing:

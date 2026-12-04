@@ -4,8 +4,9 @@ Revision ID: ${up_revision}
 Revises: ${down_revision | comma,n}
 Create Date: ${create_date}
 """
-import sqlalchemy as sa
-from alembic import op
+# Unused until the revision has a body; ruff must not strip them.
+import sqlalchemy as sa  # noqa: F401
+from alembic import op  # noqa: F401
 ${imports if imports else ""}
 
 revision = ${repr(up_revision)}

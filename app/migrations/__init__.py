@@ -8,6 +8,8 @@ not from a second config file. The `alembic` CLI, used to write new
 revisions, reads `[tool.alembic]` in `pyproject.toml`; see CONTRIBUTING.md.
 """
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from alembic import command
@@ -44,21 +46,31 @@ def _unknown_revisions(connection: Connection, config: Config) -> list[str]:
     return unknown
 
 
-def upgrade_to_head(engine: Engine) -> None:
-    """Bring the database behind `engine` to the newest revision.
+@contextmanager
+def locked_connection(engine: Engine) -> Iterator[Connection]:
+    """A connection whose work is one transaction, committed on success.
 
-    On SQLite the whole upgrade runs in one `BEGIN IMMEDIATE` transaction:
-    pysqlite would otherwise commit each DDL statement on its own, so a
-    failed revision would leave half its changes behind, and two processes
-    starting at once would both try to migrate. With the write lock the
-    second one waits (busy timeout) and then finds nothing left to do.
-
-    A database already migrated by a newer release (an image rollback) is
-    left alone with a warning instead of refusing to start.
+    On SQLite it starts with `BEGIN IMMEDIATE`: pysqlite would otherwise
+    commit each DDL statement on its own, so a failed revision would leave
+    half its changes behind, and two processes migrating at once would race.
+    With the write lock the second one waits (busy timeout) and then finds
+    nothing left to do. This assumes the database is already in WAL mode or
+    not contended while the connect listener of `app.database` switches it.
     """
     with engine.connect() as connection:
         if connection.dialect.name == "sqlite":
             connection.exec_driver_sql("BEGIN IMMEDIATE")
+        yield connection
+        connection.commit()
+
+
+def upgrade_to_head(engine: Engine) -> None:
+    """Bring the database behind `engine` to the newest revision.
+
+    A database already migrated by a newer release (an image rollback) is
+    left alone with a warning instead of refusing to start.
+    """
+    with locked_connection(engine) as connection:
         config = alembic_config(connection)
         unknown = _unknown_revisions(connection, config)
         if unknown:
@@ -69,4 +81,3 @@ def upgrade_to_head(engine: Engine) -> None:
             )
         else:
             command.upgrade(config, "head")
-        connection.commit()

@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 import app.models  # noqa: F401  (registers every table on Base.metadata)
 from app.database import Base
-from app.migrations import alembic_config, upgrade_to_head
+from app.migrations import alembic_config, locked_connection, upgrade_to_head
 from tests.child_coverage import coverage_env
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -146,7 +146,8 @@ def test_empty_database_gets_exactly_the_model_schema(engine, db_file):
 
     assert _version(db_file) == [HEAD]
     with engine.connect() as conn:
-        diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+        context = MigrationContext.configure(conn, opts={"compare_server_default": True})
+        diff = compare_metadata(context, Base.metadata)
     assert diff == []  # also fails when a model change ships without a revision
 
 
@@ -271,24 +272,55 @@ def test_duplicate_uuids_stop_the_upgrade_without_deleting_data(engine, db_file)
     _assert_coolify_uuids_unique(engine)
 
 
-def test_downgrade_reverses_every_revision(engine, db_file):
+def test_downgrade_drops_only_what_0002_added(engine, db_file):
     _load(db_file, _OLDEST_SCHEMA)
     upgrade_to_head(engine)
     assert {ix["name"] for ix in inspect(engine).get_indexes("projects")} == {
         "uq_projects_coolify_uuid", "uq_projects_coolify_server_uuid"}
 
-    with engine.begin() as conn:
+    with locked_connection(engine) as conn:
         command.downgrade(alembic_config(conn), "0001_baseline")
+
     assert inspect(engine).get_indexes("projects") == []
+    assert _version(db_file) == ["0001_baseline"]
 
-    with engine.begin() as conn:
-        command.downgrade(alembic_config(conn), "base")
-    assert inspect(engine).get_table_names() == ["alembic_version"]
 
-    upgrade_to_head(engine)  # and back up from nothing
-    _assert_model_columns(engine)
-    with engine.begin() as conn:  # inline UNIQUE: nothing of 0002 to drop
+def test_downgrade_of_a_fresh_database_keeps_the_inline_unique(engine, db_file):
+    upgrade_to_head(engine)
+
+    with locked_connection(engine) as conn:  # nothing of 0002 to drop
         command.downgrade(alembic_config(conn), "0001_baseline")
+
+    _assert_coolify_uuids_unique(engine)
+
+
+def test_baseline_refuses_to_downgrade_and_keeps_the_data(engine, db_file):
+    _load(db_file, _OLDEST_SCHEMA, "INSERT INTO projects (id, name, token) VALUES (1, 'keep', 't')")
+    upgrade_to_head(engine)
+
+    with pytest.raises(RuntimeError, match="would drop every table"), locked_connection(engine) as conn:
+        command.downgrade(alembic_config(conn), "base")
+
+    assert _version(db_file) == [HEAD]  # the whole downgrade was rolled back
+    with _sqlite(db_file) as conn:
+        assert conn.execute("SELECT name FROM projects").fetchall() == [("keep",)]
+
+
+def test_column_level_unique_is_recognised(engine, db_file):
+    # `coolify_uuid ... UNIQUE` on the column is only visible as an auto index.
+    _load(db_file, _OLDEST_SCHEMA)
+    with _sqlite(db_file) as conn:
+        conn.execute("ALTER TABLE projects RENAME TO old_projects")
+        conn.execute(
+            "CREATE TABLE projects (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(128) NOT NULL UNIQUE,"
+            " token VARCHAR(64) NOT NULL UNIQUE, created_at DATETIME,"
+            " coolify_uuid VARCHAR(128) UNIQUE, coolify_server_uuid VARCHAR(128) UNIQUE)"
+        )
+        conn.execute("DROP TABLE old_projects")
+
+    upgrade_to_head(engine)
+
+    assert inspect(engine).get_indexes("projects") == []
     _assert_coolify_uuids_unique(engine)
 
 
