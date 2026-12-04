@@ -177,7 +177,7 @@ class TestHtmlEscaping:
         "project": "shop & co",
         "environment": "prod<1>",
         "message": "Build error: exit code < 0 & retry",
-        "deployment_url": 'https://coolify.example/d?a=1&b="x"><b>pwn</b>',
+        "deployment_url": 'https://coolify.example/d?a=1&b="x"onclick=\'y\'',
     }
 
     def test_app_event_body_escapes_every_payload_value(self):
@@ -186,8 +186,8 @@ class TestHtmlEscaping:
             "<b>shop &amp; co — api &lt;v2&gt; &amp; \"beta\"</b>  ❌ <code>failed</code>\n"
             "Version: <code>&lt;tag&gt;&amp;</code>\n"
             "Env: prod&lt;1&gt;\n"
-            'URL: <a href="https://coolify.example/d?a=1&amp;b=&quot;x&quot;&gt;&lt;b&gt;pwn&lt;/b&gt;">'
-            "https://coolify.example/d?a=1&amp;b=\"x\"&gt;&lt;b&gt;pwn&lt;/b&gt;</a>\n"
+            'URL: <a href="https://coolify.example/d?a=1&amp;b=&quot;x&quot;onclick=&#x27;y&#x27;">'
+            "https://coolify.example/d?a=1&amp;b=\"x\"onclick='y'</a>\n"
             "\nBuild error: exit code &lt; 0 &amp; retry"
         )
 
@@ -222,6 +222,11 @@ class TestHtmlEscaping:
         "data:text/html,<script>alert(1)</script>",
         "vbscript:msgbox(1)",
         "https://[broken",  # unparsable: urlsplit raises ValueError
+        "<javascript:alert(1)>",  # CommonMark reads <...> as the link target
+        "\u00a0javascript:alert(1)",
+        "\ufeffjavascript:alert(1)",
+        "ftp://files.example/x",
+        'https://c.example/"><b>pwn</b>',  # angle brackets never go into an href
     ])
     def test_unsafe_url_scheme_is_not_linked(self, url):
         _, app_body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
@@ -231,7 +236,10 @@ class TestHtmlEscaping:
             assert "<script>" not in body
         assert _strip_html(app_body).splitlines()[1] == f"URL: {url}"
 
-    @pytest.mark.parametrize("url", ["https://a.example/x", "http://a.example", "a.example/path"])
+    @pytest.mark.parametrize("url", [
+        "https://a.example/x", "http://a.example", "HTTPS://A.example", "a.example/path",
+        "localhost:3000", "myapp.internal:8080/health", "10.0.0.1:8080",
+    ])
     def test_safe_url_is_linked(self, url):
         _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": url})
         assert f'<a href="{url}">{url}</a>' in body
@@ -242,7 +250,7 @@ class TestHtmlEscaping:
             'shop & co — api <v2> & "beta"  ❌ failed\n'
             "Version: <tag>&\n"
             "Env: prod<1>\n"
-            'URL: https://coolify.example/d?a=1&b="x"><b>pwn</b>\n'
+            'URL: https://coolify.example/d?a=1&b="x"onclick=\'y\'\n'
             "\nBuild error: exit code < 0 & retry"
         )
 
@@ -251,8 +259,8 @@ class TestHtmlEscaping:
         assert _to_markdown(body) == (
             '**shop & co — api <v2> & "beta"**  ❌ `failed`\n'
             "Env: prod<1>\n"
-            'URL: [https://coolify.example/d?a=1&b="x"><b>pwn</b>]'
-            '(https://coolify.example/d?a=1&b="x"><b>pwn</b>)\n'
+            'URL: [https://coolify.example/d?a=1&b="x"onclick=\'y\']'
+            '(https://coolify.example/d?a=1&b="x"onclick=\'y\')\n'
             "\nBuild error: exit code < 0 & retry"
         )
 
@@ -295,6 +303,10 @@ class TestSlackText:
             text = _to_slack(body)
             assert "<!channel>" not in text
             assert text.count("<") == 0
+
+    def test_slack_links_upper_case_scheme(self):
+        _, body = _format_message({"status": "success", "application_name": "x", "deployment_url": "HTTPS://x.example"})
+        assert _to_slack(body).endswith("\nURL: <HTTPS://x.example|HTTPS://x.example>")
 
     def test_slack_nul_in_payload_is_not_a_placeholder(self):
         _, body = _format_message({

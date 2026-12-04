@@ -228,24 +228,25 @@ def _esc(value: Any) -> str:
     return html.escape(str(value), quote=False)
 
 
-# Schemes allowed in an <a href>. A value without a scheme (bare host/path) is
-# linked as before; anything else (javascript:, data:, ..., and a bare
-# "host:port", which parses as a scheme) is shown as text.
-_SAFE_URL_SCHEMES = {"", "http", "https"}
+# Payload URLs that may become an <a href>: http(s) URLs, or a bare host
+# (optionally with port and path) that starts with an ASCII letter or digit.
+# Everything else (javascript:, data:, "<javascript:...>", leading spaces or
+# Unicode whitespace, ...) is shown as text. Matched against the raw value.
+_LINKABLE_URL = re.compile(
+    r"https?://[^\s<>]+|[a-z0-9][a-z0-9.-]*(?::\d+)?(?:/[^\s<>]*)?",
+    re.IGNORECASE,
+)
 
 
 def _link(url: Any) -> str:
-    """Render a payload URL as an escaped link, or as escaped text when its
-    scheme is not safe to put into an href."""
+    """Render a payload URL as an escaped link, or as escaped text when it is
+    not a plain http(s) URL or bare host."""
     text = str(url)
-    # Browsers drop tab/CR/LF anywhere and trim leading controls/spaces
-    # ("java\tscript:"); removing every control character and space is
-    # stricter than that and therefore safe.
+    if not _LINKABLE_URL.fullmatch(text):
+        return _esc(text)
     try:
-        scheme = urlsplit(re.sub(r"[\x00-\x20]", "", text)).scheme.lower()
-    except ValueError:
-        scheme = None
-    if scheme not in _SAFE_URL_SCHEMES:  # None: unparsable, e.g. "http://[::1"
+        urlsplit(text)
+    except ValueError:  # unparsable, e.g. "http://[::1"
         return _esc(text)
     return f'<a href="{html.escape(text, quote=True)}">{_esc(text)}</a>'
 
@@ -395,7 +396,7 @@ def _to_slack(text: str) -> str:
 
     def _slack_link(m: re.Match) -> str:
         url, label = html.unescape(m.group(1)), m.group(2)
-        if re.fullmatch(r"https?://[^\s|<>]+", url):
+        if re.fullmatch(r"https?://[^\s|<>]+", url, re.IGNORECASE):
             # The label is escaped already; ">" covers a body built by hand.
             links.append(f"<{html.escape(url, quote=False)}|{label.replace('>', '&gt;')}>")
         else:
