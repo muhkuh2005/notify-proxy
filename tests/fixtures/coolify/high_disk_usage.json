@@ -1,0 +1,10 @@
+{
+  "success": false,
+  "message": "High disk usage detected",
+  "event": "high_disk_usage",
+  "server_name": "worker-1",
+  "server_uuid": "srv-uuid-0001",
+  "disk_usage": 91,
+  "threshold": 80,
+  "url": "https://coolify.example.com/server/srv-uuid-0001"
+}
