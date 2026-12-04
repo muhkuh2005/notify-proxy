@@ -1,11 +1,14 @@
 """Unit tests for the pure formatting/classification helpers in webhook.py."""
 import asyncio
 
+import httpx
 import pytest
+import respx
 
 from app.routes.webhook import (
     _camel_to_words,
     _classify,
+    _derive_status,
     _extract_commit,
     _format_message,
     _is_error,
@@ -454,3 +457,84 @@ class TestCommit:
         monkeypatch.setattr("app.services.coolify_sync.get_deployment_info", none)
         out = asyncio.run(_resolve_version({"application_name": "x"}))
         assert out is None
+
+    @pytest.mark.parametrize(
+        "response",
+        [httpx.Response(500, json={}), httpx.Response(200, json={"commit": "HEAD"})],
+        ids=["coolify-error", "no-commit-no-tag"],
+    )
+    def test_resolve_none_when_deployment_record_yields_nothing(self, override_settings, response):
+        override_settings(coolify_base_url="https://cf.example.test", coolify_token="tok")
+        with respx.mock:
+            route = respx.get("https://cf.example.test/api/v1/deployments/dep-1").mock(return_value=response)
+            assert asyncio.run(_resolve_version({"deployment_uuid": "dep-1"})) is None
+        assert route.called
+
+
+class TestDeriveStatus:
+    def test_from_success_flag(self):
+        assert _derive_status({"success": True}) == "success"
+        assert _derive_status({"success": False}) == "failed"
+
+    def test_failure_words_in_message(self):
+        assert _derive_status({"message": "Build ERROR in step 3"}) == "failed"
+        assert _derive_status({"message": "deploy failed"}) == "failed"
+
+    def test_message_words_are_whole_words(self):
+        assert _derive_status({"message": "failover complete"}) == "unknown"
+        assert _derive_status({"message": "errorless run"}) == "unknown"
+        assert _derive_status({"message": "Task errored"}) == "failed"
+        assert _derive_status({"message": "New version successfully deployed"}) == "success"
+        assert _derive_status({"message": "App redeployed"}) == "success"
+        # Success words win over failure words, as before.
+        assert _derive_status({"message": "Deployed successfully with no errors"}) == "success"
+        # down/timeout make an alarm (see _is_error) but not a "failed" title.
+        assert _derive_status({"message": "Timeout raised to 60s"}) == "unknown"
+
+    def test_camel_case_type_suffix(self):
+        assert _derive_status({}, "DeploymentFailed") == "failed"
+        assert _derive_status({}, "DeploymentSuccess") == "success"
+        assert _derive_status({}, "StatusChanged") == "StatusChanged"
+        assert _derive_status({"event": "deployment-cancelled"}) == "cancelled"
+
+
+class TestServerEventFormatting:
+    def test_without_type_uses_message_once_and_links_url(self):
+        title, body = _format_message({
+            "server_name": "edge-1",
+            "message": "Docker cleanup finished",
+            "url": "https://coolify.example/server/1",
+        })
+        assert title == "✅ edge-1: Docker cleanup finished"
+        # The label equals the message, so it is not repeated as a <code> line.
+        assert body == (
+            "<b>edge-1</b>  ✅\n"
+            '<a href="https://coolify.example/server/1">https://coolify.example/server/1</a>\n'
+            "\nDocker cleanup finished"
+        )
+
+    def test_with_type_and_message_shows_both(self):
+        title, body = _format_message({
+            "server_uuid": "srv-9", "type": "BackupFailed", "message": "disk full",
+        })
+        assert title == "❌ srv-9: Backup Failed"
+        assert body == "<b>srv-9</b>  ❌\n<code>Backup Failed</code>\n\ndisk full"
+
+    @pytest.mark.parametrize(("payload", "emoji"), [
+        # Coolify server events carry `event`, not `type`: the emoji must follow it,
+        # not substrings of the message.
+        ({"server_name": "s", "event": "backup_failed", "message": "Backup done"}, "❌"),
+        ({"server_name": "s", "event": "docker_cleanup_success",
+          "message": "graceful shutdown of 2 containers"}, "✅"),
+        ({"server_name": "s", "event": "docker_cleanup_failed", "message": "x"}, "❌"),
+        ({"server_name": "s", "event": "high_disk_usage", "message": "Disk at 91%"}, "⚠️"),
+        ({"server_name": "s", "event": "high_disk_usage", "success": False}, "⚠️"),
+        ({"server_name": "s", "event": "backup_success_with_s3_warning", "success": True,
+          "message": "Database backup succeeded locally, S3 upload failed"}, "⚠️"),
+        ({"server_name": "s", "status": "cancelled"}, "⚠️"),
+        ({"server_name": "s", "message": "download finished"}, "✅"),
+        ({"server_name": "s", "message": "graceful shutdown complete"}, "ℹ️"),
+    ])
+    def test_emoji_uses_explicit_signals(self, payload, emoji):
+        title, _ = _format_message(payload)
+        assert title.startswith(f"{emoji} s: ")
