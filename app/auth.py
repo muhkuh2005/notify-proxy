@@ -304,19 +304,33 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 def _is_cross_site(request: Request) -> bool:
     """True for a browser request that another site triggered (v5.0.0-3.5.1).
 
-    Browsers attach Basic credentials, the OAuth session cookie and the proxy's
-    login cookie to cross-site requests alike, so a state-changing request must
-    prove it comes from this origin.
+    Browsers attach Basic credentials and the proxy's login cookie to
+    cross-site requests, and the SameSite=Lax OAuth session cookie to requests
+    from sibling subdomains, so a state-changing request must prove it comes
+    from this origin.
     """
     if getattr(request, "method", "GET").upper() in _SAFE_METHODS:
         return False
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site:
         return fetch_site not in ("same-origin", "none")
+    # Browsers send Sec-Fetch-* only to HTTPS (and localhost) origins.
     origin = request.headers.get("origin")
     if origin:
-        return urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+        return not _is_own_origin(origin, request.headers.get("host", ""))
     return False  # no browser metadata: not a browser, so no CSRF
+
+
+def _is_own_origin(origin: str, host: str) -> bool:
+    """Origin names this app: by the Host header, or by BASE_URL when a reverse
+    proxy rewrites Host."""
+    if urlsplit(origin).netloc.lower() == host.lower():
+        return True
+    base_url = get_settings().base_url
+    if not base_url:
+        return False
+    base = urlsplit(base_url)
+    return origin.lower() == f"{base.scheme}://{base.netloc}".lower()
 
 
 def reject_cross_site(request: Request) -> None:
@@ -324,7 +338,8 @@ def reject_cross_site(request: Request) -> None:
 
     Runs first in every require_* guard, before any credential check, so a
     forged request neither acts nor opens a Basic login prompt. Routes without
-    a guard (`/webhook/*`, `/health`) are server-to-server and not checked.
+    a guard are not checked: `/webhook/*` and `/health` (server-to-server) and
+    the GET-only login, logout and OAuth routes.
     """
     if _is_cross_site(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")

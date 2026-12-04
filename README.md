@@ -64,7 +64,7 @@ All configuration is via environment variables:
 | `NOTIFY_PROXY_IMAGE` | no | `ghcr.io/your-org/notify-proxy:main` | Image reference used by `docker-compose.yaml` |
 | `OAUTH_ENABLED_PROVIDERS` | no | — | Comma list of `github`, `microsoft`, `google`, `gitlab` and names of generic OIDC providers. When set, OAuth replaces Basic Auth |
 | `SESSION_SECRET` | with OAuth | — | Long random string signing the session cookie (required in OAuth mode) |
-| `BASE_URL` | with OAuth | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback` |
+| `BASE_URL` | with OAuth | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback`; also an accepted `Origin` for [cross-site checks](#cross-site-requests) |
 | `OAUTH_ADMIN_EMAILS` | no | — | Emails auto-promoted to admin; if empty, the **first** login becomes admin |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | for GitHub | — | GitHub OAuth app credentials |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | for MS | — | Entra/Azure AD app credentials |
@@ -187,16 +187,20 @@ Proxy-only mode needs neither `SESSION_SECRET` nor `ADMIN_PASSWORD`.
 
 ### Cross-site requests
 
-Browsers send Basic credentials, the OAuth session cookie and the proxy's login
-cookie with requests that another site triggers. In every auth mode, a
-state-changing request (anything but `GET`, `HEAD`, `OPTIONS`) to the admin UI
-is therefore rejected with 403 when its `Sec-Fetch-Site` is not `same-origin`
-or `none`, or, without that header, when its `Origin` differs from the `Host`
-header. Requests without either header (scripts, `curl`) are not browsers and
-pass. `/webhook/*` and `/health` are not checked.
+Browsers send Basic credentials and the proxy's login cookie with requests that
+another site triggers, and the OAuth session cookie (`SameSite=Lax`) with
+requests from sibling subdomains. In every auth mode, a state-changing request
+(`POST` and any other method but `GET`, `HEAD`, `OPTIONS`) to the admin UI is
+therefore rejected with 403 when its `Sec-Fetch-Site` is not `same-origin` or
+`none`, or, without that header, when its `Origin` matches neither the `Host`
+header nor `BASE_URL`. Requests without either header (scripts, `curl`) are not
+browsers and pass. `/webhook/*` and `/health` are not checked.
 
-Behind a reverse proxy, forward the original `Host` header (Traefik and Caddy
-do by default); otherwise older browsers that send only `Origin` are rejected.
+Browsers send `Sec-Fetch-Site` only to HTTPS (and localhost) origins. Over plain
+HTTP the `Origin` check decides, so behind a reverse proxy either forward the
+original `Host` header (Traefik and Caddy do by default) or set `BASE_URL` to
+the public URL. A `Referrer-Policy: no-referrer` header makes browsers send
+`Origin: null` on plain HTTP, which is rejected.
 
 ## Endpoints
 

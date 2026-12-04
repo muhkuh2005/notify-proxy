@@ -39,14 +39,15 @@ def client():
 @pytest.fixture
 def project():
     s = SessionLocal()
-    p = Project(name="csrf-target", token="csrf-target-token")
-    s.add(p)
-    s.commit()
-    pid = p.id
     try:
-        yield pid
+        s.query(Project).filter(Project.token == "csrf-target-token").delete()
+        p = Project(name="csrf-target", token="csrf-target-token")
+        s.add(p)
+        s.commit()
+        yield p.id
     finally:
-        s.query(Project).filter(Project.id == pid).delete()
+        s.rollback()
+        s.query(Project).filter(Project.token == "csrf-target-token").delete()
         s.commit()
         s.close()
 
@@ -125,13 +126,14 @@ def oauth_admin(override_settings):
     override_settings(oauth_enabled_providers=("github",), proxy_auth_enabled=False)
     assert auth.oauth_enabled()
     s = SessionLocal()
-    u = User(provider="github", provider_sub="csrf-admin", role="admin", status="approved")
-    s.add(u)
-    s.commit()
     try:
+        u = User(provider="github", provider_sub="csrf-admin", role="admin", status="approved")
+        s.add(u)
+        s.commit()
         yield s, u
     finally:
-        s.delete(u)
+        s.rollback()
+        s.query(User).filter(User.provider == "github", User.provider_sub == "csrf-admin").delete()
         s.commit()
         s.close()
 
@@ -160,3 +162,26 @@ def test_oauth_mode_cross_site_get_is_allowed(oauth_admin):
     # Top-level navigations from the IdP (the callback) or from links are GETs.
     db, u = oauth_admin
     assert auth.require_admin(_oauth_req(u.id, {"sec-fetch-site": "cross-site"}, "GET"), db, None).id == u.id
+
+
+# ── Reverse proxy that rewrites Host (plain HTTP: browsers send no Sec-Fetch-*) ─
+def _behind_proxy(origin: str):
+    return SimpleNamespace(method="POST", headers={"host": "app:8000", "origin": origin})
+
+
+def test_origin_matching_base_url_is_same_origin_when_host_is_rewritten(override_settings):
+    override_settings(base_url="http://Notify.LAN")
+    auth.reject_cross_site(_behind_proxy("http://notify.lan"))
+
+
+@pytest.mark.parametrize("base_url,origin", [
+    ("", "http://notify.lan"),  # no BASE_URL: only Host counts
+    ("http://notify.lan", "http://evil.lan"),
+    ("http://notify.lan", "https://notify.lan"),  # another scheme is another origin
+    ("http://notify.lan", "null"),
+])
+def test_origin_not_matching_host_or_base_url_is_cross_site(override_settings, base_url, origin):
+    override_settings(base_url=base_url)
+    with pytest.raises(HTTPException) as ei:
+        auth.reject_cross_site(_behind_proxy(origin))
+    assert ei.value.status_code == 403
