@@ -38,7 +38,7 @@ def test_empty_env_gives_the_documented_defaults():
     assert s.ratelimit_webhook_per_min == 120
     assert dict(s.env) == {}
     assert not s.oauth_enabled and not s.login_enabled
-    assert s.proxy_trusted_networks == []
+    assert s.proxy_trusted_networks == ()
 
 
 # ── One variable at a time ──────────────────────────────────────────────────
@@ -117,7 +117,7 @@ def test_repr_hides_secrets():
         "ADMIN_PASSWORD": "pw-hidden", "SESSION_SECRET": "sess-hidden",
         "TOKEN_ENCRYPTION_KEY": "enc-hidden", "COOLIFY_TOKEN": "c-hidden",
         "COOLIFY_INCOMING_TOKEN": "in-hidden", "VERIFICATION_BOT_TOKEN": "v-hidden",
-        "SOME_OTHER": "env-hidden",
+        "SOME_OTHER": "env-hidden", "DATABASE_URL": "postgresql://u:db-hidden@h/db",
     })
     text = repr(s)
     assert "hidden" not in text
@@ -134,10 +134,10 @@ def test_login_modes():
 
 def test_proxy_trusted_networks_parsed_or_empty():
     ok = Settings.from_env({"PROXY_AUTH_TRUSTED_PROXIES": "10.0.0.0/8, fd00::/8"})
-    assert ok.proxy_trusted_networks == [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("fd00::/8")]
+    assert ok.proxy_trusted_networks == (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("fd00::/8"))
     # Never trust a half-parsed list.
     bad = Settings.from_env({"PROXY_AUTH_TRUSTED_PROXIES": "10.0.0.0/8,bogus"})
-    assert bad.proxy_trusted_networks == []
+    assert bad.proxy_trusted_networks == ()
 
 
 # ── Boot validation (formerly checked at app.main import) ───────────────────

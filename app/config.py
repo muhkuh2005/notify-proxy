@@ -58,7 +58,7 @@ def trusted_networks_or_none(raw: str) -> list[IPNetwork]:
 @dataclass(frozen=True)
 class Settings:
     # Secrets and the raw env stay out of repr() so a logged Settings leaks nothing.
-    database_url: str = DEFAULT_DATABASE_URL
+    database_url: str = field(default=DEFAULT_DATABASE_URL, repr=False)  # may hold a DB password
     log_level: str = "INFO"
     session_secret: str = field(default="", repr=False)
     token_encryption_key: str = field(default="", repr=False)
@@ -137,8 +137,8 @@ class Settings:
         return self.oauth_enabled or self.proxy_auth_enabled
 
     @cached_property
-    def proxy_trusted_networks(self) -> list[IPNetwork]:
-        return trusted_networks_or_none(self.proxy_auth_trusted_proxies)
+    def proxy_trusted_networks(self) -> tuple[IPNetwork, ...]:
+        return tuple(trusted_networks_or_none(self.proxy_auth_trusted_proxies))
 
     def validate(self, available_providers: Sequence[str]) -> None:
         """Refuse to boot with an unsafe or incomplete auth configuration.
