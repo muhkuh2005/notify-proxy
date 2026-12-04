@@ -4,7 +4,6 @@ The proxy (Authentik outpost or Traefik forwardAuth) authenticates the user and
 passes `X-authentik-*` headers. The app may only believe these headers when the
 direct peer is one of `PROXY_AUTH_TRUSTED_PROXIES`.
 """
-import ipaddress
 import os
 import subprocess
 import sys
@@ -15,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 import app.main  # noqa: F401  (side effect: create tables)
-from app import auth
+from app import auth, config
 from app.database import SessionLocal
 from app.models import User
 from app.routes import auth as auth_routes
@@ -44,11 +43,13 @@ def db():
 
 
 @pytest.fixture
-def proxy_on(monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", [])
-    monkeypatch.setattr(auth, "PROXY_AUTH_ENABLED", True)
-    monkeypatch.setattr(auth, "PROXY_TRUSTED_NETWORKS", [ipaddress.ip_network("10.0.0.0/8")])
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
+def proxy_on(monkeypatch, override_settings):
+    override_settings(
+        oauth_enabled_providers=(),
+        proxy_auth_enabled=True,
+        proxy_auth_trusted_proxies="10.0.0.0/8",
+        oauth_admin_emails=frozenset(),
+    )
     assert auth.login_enabled()
     assert not auth.oauth_enabled()
 
@@ -63,22 +64,22 @@ def _req(peer="10.1.2.3", headers=None):
 
 # ── Config parsing ──────────────────────────────────────────────────────────
 def test_parse_trusted_proxies():
-    nets = auth.parse_trusted_proxies("10.0.0.0/8, 172.18.0.5 ,fd00::/8")
+    nets = config.parse_trusted_proxies("10.0.0.0/8, 172.18.0.5 ,fd00::/8")
     assert [str(n) for n in nets] == ["10.0.0.0/8", "172.18.0.5/32", "fd00::/8"]
 
 
 def test_parse_trusted_proxies_rejects_garbage():
     with pytest.raises(ValueError, match="PROXY_AUTH_TRUSTED_PROXIES"):
-        auth.parse_trusted_proxies("10.0.0.0/8,not-an-ip")
+        config.parse_trusted_proxies("10.0.0.0/8,not-an-ip")
 
 
 def test_invalid_trusted_proxies_trust_nothing():
-    assert auth._trusted_networks_or_none("10.0.0.0/8,bogus") == []
-    assert len(auth._trusted_networks_or_none("10.0.0.0/8")) == 1
+    assert config.trusted_networks_or_none("10.0.0.0/8,bogus") == []
+    assert len(config.trusted_networks_or_none("10.0.0.0/8")) == 1
 
 
 def test_parse_trusted_proxies_empty():
-    assert auth.parse_trusted_proxies("") == []
+    assert config.parse_trusted_proxies("") == []
 
 
 # ── Header trust ────────────────────────────────────────────────────────────
@@ -144,27 +145,28 @@ def test_v5_0_0_6_8_1_proxy_identity_cannot_take_over_oauth_user(db, proxy_on):
     assert db.query(User).count() == 2
 
 
-def test_proxy_email_is_unverified_by_default(db, proxy_on, monkeypatch):
+def test_proxy_email_is_unverified_by_default(db, proxy_on, override_settings):
     # Authentik users can edit their own email, so it must not grant admin.
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
+    override_settings(oauth_admin_emails=frozenset({"alice@example.com"}))
     db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
     db.commit()
     u = auth.require_login(_req(), db, None)
     assert u.role == "user" and u.status == "pending"
 
 
-def test_proxy_trust_email_opt_in_grants_admin_email(db, proxy_on, monkeypatch):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
-    monkeypatch.setattr(auth, "PROXY_TRUST_EMAIL", True)
+def test_proxy_trust_email_opt_in_grants_admin_email(db, proxy_on, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"alice@example.com"}), proxy_auth_trust_email=True)
     db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
     db.commit()
     assert auth.require_admin(_req(), db, None).is_admin
 
 
-def test_custom_header_names(db, proxy_on, monkeypatch):
-    monkeypatch.setattr(auth, "PROXY_UID_HEADER", "remote-user")
-    monkeypatch.setattr(auth, "PROXY_EMAIL_HEADER", "remote-email")
-    monkeypatch.setattr(auth, "PROXY_NAME_HEADER", "remote-name")
+def test_custom_header_names(db, proxy_on, override_settings):
+    override_settings(
+        proxy_auth_uid_header="remote-user",
+        proxy_auth_email_header="remote-email",
+        proxy_auth_name_header="remote-name",
+    )
     u = auth.require_user(_req(headers={"remote-user": "jdoe", "remote-email": "j@x"}), db, None)
     assert u.provider_sub == "jdoe" and u.email == "j@x" and u.name is None
 
@@ -183,9 +185,8 @@ def test_non_utf8_header_value_is_kept_as_is(db, proxy_on):
     assert u.name == "Caf\xe9"
 
 
-def test_proxy_disabled_ignores_headers(db, monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["github"])
-    monkeypatch.setattr(auth, "PROXY_AUTH_ENABLED", False)
+def test_proxy_disabled_ignores_headers(db, override_settings):
+    override_settings(oauth_enabled_providers=("github",), proxy_auth_enabled=False)
     req = _req()
     req.session = {}
     with pytest.raises(HTTPException) as ei:
@@ -193,8 +194,8 @@ def test_proxy_disabled_ignores_headers(db, monkeypatch):
     assert ei.value.headers["Location"] == "/login"
 
 
-def test_oauth_session_still_works_alongside_proxy(db, proxy_on, monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["github"])
+def test_oauth_session_still_works_alongside_proxy(db, proxy_on, override_settings):
+    override_settings(oauth_enabled_providers=("github",))
     u = User(provider="github", provider_sub="9", role="admin", status="approved")
     db.add(u)
     db.commit()
@@ -214,8 +215,8 @@ def test_login_page_in_proxy_only_mode_explains_sso(proxy_on):
     assert "single sign-on" in resp.body.decode()
 
 
-def test_logout_redirects_to_proxy_logout_url(proxy_on, monkeypatch):
-    monkeypatch.setattr(auth, "PROXY_LOGOUT_URL", "/outpost.goauthentik.io/sign_out")
+def test_logout_redirects_to_proxy_logout_url(proxy_on, override_settings):
+    override_settings(proxy_auth_logout_url="/outpost.goauthentik.io/sign_out")
     resp = auth_routes.logout(types.SimpleNamespace())
     assert resp.headers["location"] == "/outpost.goauthentik.io/sign_out"
 
@@ -225,7 +226,7 @@ def test_logout_without_proxy_logout_url_goes_to_login(proxy_on):
     assert resp.headers["location"] == "/login"
 
 
-# ── Boot wiring (env read at import time) ───────────────────────────────────
+# ── Boot wiring (the guard itself: tests/test_config.py) ─────────────────────
 def _boot(tmp_path, env_extra, script_tail):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PROXY_AUTH_", "OAUTH_", "SESSION_SECRET"))}
@@ -258,20 +259,14 @@ def test_proxy_only_mode_boots_without_password_or_session_secret(tmp_path):
     assert "PROXY_OK" in result.stdout, result.stderr
 
 
-def test_proxy_mode_without_trusted_proxies_refuses_to_boot(tmp_path):
-    result = _boot(tmp_path, {"PROXY_AUTH_ENABLED": "true"}, "print('BOOTED')")
-    assert "BOOTED" not in result.stdout
-    assert "PROXY_AUTH_TRUSTED_PROXIES" in result.stderr
-
-
 # ── Review fixes ────────────────────────────────────────────────────────────
-def test_existing_pending_proxy_user_is_promoted_once_email_is_trusted(db, proxy_on, monkeypatch):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
+def test_existing_pending_proxy_user_is_promoted_once_email_is_trusted(db, proxy_on, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"alice@example.com"}))
     db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
     db.add(User(provider="proxy", provider_sub="ak-uid-1", email="alice@example.com",
                 name="Alice", role="user", status="pending"))
     db.commit()
-    monkeypatch.setattr(auth, "PROXY_TRUST_EMAIL", True)
+    override_settings(proxy_auth_trust_email=True)
     assert auth.require_admin(_req(), db, None).is_admin
 
 

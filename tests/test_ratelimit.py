@@ -6,7 +6,8 @@ from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
-from app.ratelimit import WEBHOOK_LIMIT, RateLimitMiddleware, _allow, _client_ip, _hits
+from app.config import get_settings
+from app.ratelimit import RateLimitMiddleware, _allow, _client_ip, _hits
 
 
 def test_allow_sliding_window():
@@ -36,7 +37,7 @@ def test_middleware_returns_429_over_limit():
     sub.add_middleware(RateLimitMiddleware)
     client = TestClient(sub)
 
-    for _ in range(WEBHOOK_LIMIT):
+    for _ in range(get_settings().ratelimit_webhook_per_min):
         assert client.get("/webhook/x").status_code == 200
     assert client.get("/webhook/x").status_code == 429
     # unlimited path is never throttled

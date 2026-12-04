@@ -76,8 +76,8 @@ def _patch_client(monkeypatch, client):
     monkeypatch.setattr(auth.oauth, "create_client", lambda provider: client)
 
 
-def _enable_oauth(monkeypatch, providers=("github", "microsoft")):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", list(providers))
+def _enable_oauth(override_settings, providers=("github", "microsoft")):
+    override_settings(oauth_enabled_providers=tuple(providers))
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -124,10 +124,10 @@ def test_primary_email_empty_list():
 
 
 # ── oauth_callback: github ───────────────────────────────────────────────────
-def test_callback_github_first_user_becomes_admin(monkeypatch, db):
+def test_callback_github_first_user_becomes_admin(monkeypatch, db, override_settings):
     # No admin-email allowlist -> the first-ever user is bootstrapped to admin.
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch)
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
     client = _FakeClient(
         token={"access_token": "t"},
         responses={"user": {"id": 4242, "login": "octocat", "name": "Octo Cat",
@@ -148,9 +148,9 @@ def test_callback_github_first_user_becomes_admin(monkeypatch, db):
     assert client.calls == ["user"]
 
 
-def test_callback_github_second_user_is_pending(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch)
+def test_callback_github_second_user_is_pending(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
 
     # Seed an existing (first) user so the new login is NOT the first-ever.
     db.add(User(provider="github", provider_sub="1", email="first@example.com",
@@ -174,9 +174,9 @@ def test_callback_github_second_user_is_pending(monkeypatch, db):
     assert req.session["uid"] == user.id
 
 
-def test_callback_github_no_profile_email_uses_emails_endpoint(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch)
+def test_callback_github_no_profile_email_uses_emails_endpoint(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
     client = _FakeClient(
         token={"access_token": "t"},
         responses={
@@ -198,9 +198,9 @@ def test_callback_github_no_profile_email_uses_emails_endpoint(monkeypatch, db):
     assert client.calls == ["user", "user/emails"]
 
 
-def test_callback_blocked_user_clears_session(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch)
+def test_callback_blocked_user_clears_session(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
 
     # Pre-create a blocked user for this provider+sub.
     db.add(User(provider="github", provider_sub="55", email="blk@example.com",
@@ -223,8 +223,8 @@ def test_callback_blocked_user_clears_session(monkeypatch, db):
     assert req.session == {}  # session cleared, no uid set
 
 
-def test_callback_token_failure_redirects_to_login_error_auth(monkeypatch, db):
-    _enable_oauth(monkeypatch)
+def test_callback_token_failure_redirects_to_login_error_auth(monkeypatch, db, override_settings):
+    _enable_oauth(override_settings)
     client = _FakeClient(raise_token=True)
     _patch_client(monkeypatch, client)
 
@@ -236,8 +236,8 @@ def test_callback_token_failure_redirects_to_login_error_auth(monkeypatch, db):
     assert "uid" not in req.session
 
 
-def test_callback_missing_sub_redirects_to_userinfo_error(monkeypatch, db):
-    _enable_oauth(monkeypatch)
+def test_callback_missing_sub_redirects_to_userinfo_error(monkeypatch, db, override_settings):
+    _enable_oauth(override_settings)
     # Profile carries no id -> sub is falsy -> userinfo error branch.
     client = _FakeClient(
         token={"access_token": "t"},
@@ -253,10 +253,10 @@ def test_callback_missing_sub_redirects_to_userinfo_error(monkeypatch, db):
     assert "uid" not in req.session
 
 
-def test_callback_unknown_provider_404(monkeypatch, db):
+def test_callback_unknown_provider_404(monkeypatch, db, override_settings):
     from fastapi import HTTPException
 
-    _enable_oauth(monkeypatch)
+    _enable_oauth(override_settings)
     # create_client returns None for an unregistered/unknown provider.
     monkeypatch.setattr(auth.oauth, "create_client", lambda provider: None)
 
@@ -266,10 +266,10 @@ def test_callback_unknown_provider_404(monkeypatch, db):
     assert ei.value.status_code == 404
 
 
-def test_callback_disabled_oauth_404(monkeypatch, db):
+def test_callback_disabled_oauth_404(override_settings, db):
     from fastapi import HTTPException
 
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", [])  # oauth_enabled() -> False
+    override_settings(oauth_enabled_providers=())  # oauth_enabled() -> False
     req = _fake_request()
     with pytest.raises(HTTPException) as ei:
         asyncio.run(auth_routes.oauth_callback("github", req, db))
@@ -277,9 +277,9 @@ def test_callback_disabled_oauth_404(monkeypatch, db):
 
 
 # ── oauth_callback: microsoft ────────────────────────────────────────────────
-def test_callback_microsoft_creates_user_from_token_userinfo(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch)
+def test_callback_microsoft_creates_user_from_token_userinfo(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings)
     # Microsoft puts the OIDC claims under token["userinfo"]; no .get() call needed.
     client = _FakeClient(
         token={
@@ -308,11 +308,11 @@ def test_callback_microsoft_creates_user_from_token_userinfo(monkeypatch, db):
     assert client.calls == []
 
 
-def test_callback_microsoft_admin_email_grants_admin(monkeypatch, db):
+def test_callback_microsoft_admin_email_grants_admin(monkeypatch, db, override_settings):
     # A provider-verified email on the allowlist bootstraps an admin even though
     # other users may already exist.
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@corp.example.com"})
-    _enable_oauth(monkeypatch)
+    override_settings(oauth_admin_emails=frozenset({"boss@corp.example.com"}))
+    _enable_oauth(override_settings)
     db.add(User(provider="github", provider_sub="1", email="someone@example.com",
                 name="Someone", role="user", status="approved"))
     db.commit()
@@ -338,18 +338,18 @@ def test_callback_microsoft_admin_email_grants_admin(monkeypatch, db):
 
 
 # ── login_page / logout ──────────────────────────────────────────────────────
-def test_login_page_redirects_to_admin_when_oauth_disabled(monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", [])  # oauth_enabled() -> False
+def test_login_page_redirects_to_admin_when_oauth_disabled(override_settings):
+    override_settings(oauth_enabled_providers=())  # oauth_enabled() -> False
     req = _fake_request()
     resp = auth_routes.login_page(req)
     assert resp.status_code == 303
     assert resp.headers["location"] == "/admin"
 
 
-def test_login_page_renders_providers_when_oauth_enabled(monkeypatch):
+def test_login_page_renders_providers_when_oauth_enabled(monkeypatch, override_settings):
     from starlette.requests import Request
 
-    _enable_oauth(monkeypatch)
+    _enable_oauth(override_settings)
     # available_providers() filters by registered credentials; force a known list
     # so we don't depend on env-registered OAuth clients.
     monkeypatch.setattr(auth, "available_providers", lambda: ["github", "microsoft"])
@@ -373,8 +373,8 @@ def test_login_page_renders_providers_when_oauth_enabled(monkeypatch):
     assert "microsoft" in body
 
 
-def test_logout_clears_session_and_redirects(monkeypatch):
-    _enable_oauth(monkeypatch)
+def test_logout_clears_session_and_redirects(override_settings):
+    _enable_oauth(override_settings)
     req = _fake_request()
     req.session["uid"] = 123
     resp = auth_routes.logout(req)
@@ -383,10 +383,10 @@ def test_logout_clears_session_and_redirects(monkeypatch):
     assert req.session == {}  # cleared
 
 
-def test_logout_basic_mode_does_not_touch_session(monkeypatch):
+def test_logout_basic_mode_does_not_touch_session(override_settings):
     # In basic mode the request has no usable session; logout must not call
     # .clear() (oauth_enabled() is False) and should still redirect to /login.
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", [])
+    override_settings(oauth_enabled_providers=())
     req = types.SimpleNamespace()  # deliberately *no* .session attribute
     resp = auth_routes.logout(req)
     assert resp.status_code == 303
@@ -399,9 +399,9 @@ def _with_trust_email(monkeypatch, provider, trust):
         name=provider, label=provider, kind="oidc", register_kwargs={}, trust_email=trust)})
 
 
-def test_callback_gitlab_creates_user_from_id_token_claims(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch, providers=("gitlab",))
+def test_callback_gitlab_creates_user_from_id_token_claims(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings, providers=("gitlab",))
     client = _FakeClient(token={"userinfo": {
         "sub": "42", "nickname": "jdoe", "email": "j@example.com", "email_verified": True}})
     _patch_client(monkeypatch, client)
@@ -416,9 +416,9 @@ def test_callback_gitlab_creates_user_from_id_token_claims(monkeypatch, db):
     assert client.calls == []
 
 
-def test_callback_generic_oidc_falls_back_to_userinfo_endpoint(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch, providers=("authentik",))
+def test_callback_generic_oidc_falls_back_to_userinfo_endpoint(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings, providers=("authentik",))
     client = _FakeClient(token={"access_token": "t"}, userinfo={
         "sub": "ak-1", "preferred_username": "alice", "email": "alice@example.com"})
     _patch_client(monkeypatch, client)
@@ -431,9 +431,9 @@ def test_callback_generic_oidc_falls_back_to_userinfo_endpoint(monkeypatch, db):
     assert client.calls == ["userinfo"]
 
 
-def test_callback_generic_oidc_unverified_email_never_grants_admin(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
-    _enable_oauth(monkeypatch, providers=("authentik",))
+def test_callback_generic_oidc_unverified_email_never_grants_admin(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"alice@example.com"}))
+    _enable_oauth(override_settings, providers=("authentik",))
     _with_trust_email(monkeypatch, "authentik", False)
     client = _FakeClient(token={"userinfo": {
         "sub": "ak-1", "email": "alice@example.com", "email_verified": False}})
@@ -446,9 +446,9 @@ def test_callback_generic_oidc_unverified_email_never_grants_admin(monkeypatch, 
     assert user.role == "user" and user.status == "pending"
 
 
-def test_callback_generic_oidc_trust_email_opt_in_grants_admin(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"alice@example.com"})
-    _enable_oauth(monkeypatch, providers=("authentik",))
+def test_callback_generic_oidc_trust_email_opt_in_grants_admin(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"alice@example.com"}))
+    _enable_oauth(override_settings, providers=("authentik",))
     _with_trust_email(monkeypatch, "authentik", True)
     client = _FakeClient(token={"userinfo": {"sub": "ak-1", "email": "alice@example.com"}})
     _patch_client(monkeypatch, client)
@@ -458,9 +458,9 @@ def test_callback_generic_oidc_trust_email_opt_in_grants_admin(monkeypatch, db):
     assert resp.headers["location"] == "/admin"
 
 
-def test_callback_non_microsoft_ignores_preferred_username_as_email(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch, providers=("gitlab",))
+def test_callback_non_microsoft_ignores_preferred_username_as_email(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings, providers=("gitlab",))
     client = _FakeClient(token={"userinfo": {"sub": "7", "preferred_username": "jdoe"}})
     _patch_client(monkeypatch, client)
 
@@ -470,9 +470,9 @@ def test_callback_non_microsoft_ignores_preferred_username_as_email(monkeypatch,
     assert user.email is None and user.name == "jdoe"
 
 
-def test_callback_fetches_email_from_userinfo_when_id_token_lacks_it(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"j@example.com"})
-    _enable_oauth(monkeypatch, providers=("gitlab",))
+def test_callback_fetches_email_from_userinfo_when_id_token_lacks_it(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"j@example.com"}))
+    _enable_oauth(override_settings, providers=("gitlab",))
     _with_trust_email(monkeypatch, "gitlab", False)
     client = _FakeClient(token={"userinfo": {"sub": "42", "name": "J"}},
                          userinfo={"sub": "42", "email": "j@example.com", "email_verified": True})
@@ -486,9 +486,9 @@ def test_callback_fetches_email_from_userinfo_when_id_token_lacks_it(monkeypatch
     assert user.email == "j@example.com"
 
 
-def test_callback_ignores_userinfo_email_of_another_subject(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@example.com"})
-    _enable_oauth(monkeypatch, providers=("gitlab",))
+def test_callback_ignores_userinfo_email_of_another_subject(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"boss@example.com"}))
+    _enable_oauth(override_settings, providers=("gitlab",))
     db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
     db.commit()
     client = _FakeClient(token={"userinfo": {"sub": "42"}},
@@ -501,9 +501,9 @@ def test_callback_ignores_userinfo_email_of_another_subject(monkeypatch, db):
     assert user.email is None and user.role == "user"
 
 
-def test_callback_microsoft_without_email_shows_preferred_username_unverified(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@corp.example.com"})
-    _enable_oauth(monkeypatch, providers=("microsoft",))
+def test_callback_microsoft_without_email_shows_preferred_username_unverified(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset({"boss@corp.example.com"}))
+    _enable_oauth(override_settings, providers=("microsoft",))
     db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
     db.commit()
     client = _FakeClient(token={"userinfo": {"sub": "ms-1", "preferred_username": "boss@corp.example.com"}})
@@ -516,9 +516,9 @@ def test_callback_microsoft_without_email_shows_preferred_username_unverified(mo
     assert user.role == "user"  # preferred_username never grants admin
 
 
-def test_callback_keeps_id_token_claims_when_userinfo_fetch_fails(monkeypatch, db):
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", set())
-    _enable_oauth(monkeypatch, providers=("microsoft",))
+def test_callback_keeps_id_token_claims_when_userinfo_fetch_fails(monkeypatch, db, override_settings):
+    override_settings(oauth_admin_emails=frozenset())
+    _enable_oauth(override_settings, providers=("microsoft",))
 
     class _Failing(_FakeClient):
         async def userinfo(self, token=None):

@@ -22,9 +22,9 @@ _SECRET_URL = "https://user:s3cr3t-pass@example.com/hook?token=leak-me-123"
 
 
 @pytest.fixture(autouse=True)
-def incoming_token(monkeypatch):
+def incoming_token(override_settings):
     """Pin the central token so a token exported in the shell cannot interfere."""
-    monkeypatch.setattr(webhook, "COOLIFY_INCOMING_TOKEN", TOKEN)
+    override_settings(coolify_incoming_token=TOKEN)
 
 
 @pytest.mark.parametrize(("payload", "keys"), [
@@ -57,16 +57,15 @@ def test_coolify_webhook_rejects_wrong_token_with_404(token):
     assert resp.json() == {"detail": "unknown token"}
 
 
-@pytest.mark.parametrize("configured", [None, ""])
-def test_coolify_webhook_without_configured_token_is_404(monkeypatch, configured):
-    monkeypatch.setattr(webhook, "COOLIFY_INCOMING_TOKEN", configured)
+def test_coolify_webhook_without_configured_token_is_404(override_settings):
+    override_settings(coolify_incoming_token="")
     resp = client.post(f"/webhook/coolify/{TOKEN}", json={"status": "finished"})
     assert resp.status_code == 404
 
 
-def test_coolify_webhook_with_undecodable_configured_token_is_404_not_500(monkeypatch):
+def test_coolify_webhook_with_undecodable_configured_token_is_404_not_500(override_settings):
     # os.environ maps a non-UTF-8 byte to a lone surrogate; encoding must not crash.
-    monkeypatch.setattr(webhook, "COOLIFY_INCOMING_TOKEN", "abc\udcff")
+    override_settings(coolify_incoming_token="abc\udcff")
     resp = client.post("/webhook/coolify/abc", json={"status": "finished"})
     assert resp.status_code == 404
 

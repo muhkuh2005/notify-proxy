@@ -7,17 +7,17 @@ unchanged, so existing rows migrate lazily the next time they're written.
 
 Generate a key:  python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 """
-import os
-
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import Text
 from sqlalchemy.types import TypeDecorator
+
+from .config import get_settings
 
 _cache: dict[str, Fernet] = {}
 
 
 def _fernet() -> Fernet | None:
-    key = os.environ.get("TOKEN_ENCRYPTION_KEY", "").strip()
+    key = get_settings().token_encryption_key
     if not key:
         return None
     if key not in _cache:

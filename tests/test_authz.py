@@ -31,8 +31,8 @@ def db():
 
 
 @pytest.fixture
-def oauth_on(monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["github"])
+def oauth_on(override_settings):
+    override_settings(oauth_enabled_providers=("github",))
     assert auth.oauth_enabled()
 
 

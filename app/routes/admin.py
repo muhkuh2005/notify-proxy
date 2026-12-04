@@ -7,6 +7,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, selectinload
 
 from ..auth import can_edit, can_view, require_admin, require_user
+from ..config import get_settings
 from ..database import get_db
 from ..models import AuditLog, Bot, Destination, DestinationType, FilterMode, Project, User, new_project_token
 from ..notifiers import discord, mattermost, slack
@@ -16,8 +17,6 @@ from ..services import coolify_sync, settings_store, verification
 
 router = APIRouter()
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "..", "templates"))
-
-COOLIFY_INCOMING_TOKEN = os.environ.get("COOLIFY_INCOMING_TOKEN", "")
 
 
 def _safe_redirect(path: str, status_code: int = 303) -> RedirectResponse:
@@ -74,7 +73,7 @@ def admin_index(
     return templates.TemplateResponse(request, "index.html", {
         "projects": projects,
         "coolify_sync_enabled": coolify_sync.is_configured(),
-        "coolify_incoming_token": COOLIFY_INCOMING_TOKEN,
+        "coolify_incoming_token": get_settings().coolify_incoming_token,
         "user": user,
     })
 

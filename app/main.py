@@ -7,13 +7,16 @@ from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, ratelimit
+from .config import get_settings
 from .database import Base, engine
 from .routes.admin import router as admin_router
 from .routes.auth import router as auth_router
 from .routes.webhook import router as webhook_router
 
+settings = get_settings()
+
 logging.basicConfig(
-    level=os.environ.get("LOG_LEVEL", "INFO"),
+    level=settings.log_level,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 
@@ -35,32 +38,8 @@ class _SuppressHealthAccessLog(logging.Filter):
 
 logging.getLogger("uvicorn.access").addFilter(_SuppressHealthAccessLog())
 
-if auth.oauth_enabled():
-    # OAuth mode: a signed session cookie is mandatory; Basic password is not used.
-    if not os.environ.get("SESSION_SECRET"):
-        raise RuntimeError("SESSION_SECRET must be set when OAUTH_ENABLED_PROVIDERS is configured.")
-    if not auth.available_providers():
-        raise RuntimeError(
-            "OAUTH_ENABLED_PROVIDERS is set but no provider has credentials. Set "
-            "<NAME>_CLIENT_ID for github/microsoft/google/gitlab, or "
-            "OIDC_<NAME>_DISCOVERY_URL and OIDC_<NAME>_CLIENT_ID for a generic OIDC provider."
-        )
-if auth.proxy_auth_enabled():
-    # Proxy mode: identity headers are only safe from known proxy addresses.
-    auth.parse_trusted_proxies(auth.PROXY_TRUSTED_PROXIES_RAW)  # raises on a bad entry
-    if not auth.PROXY_TRUSTED_NETWORKS:
-        raise RuntimeError(
-            "PROXY_AUTH_ENABLED is set but PROXY_AUTH_TRUSTED_PROXIES is empty. "
-            "List the address or network of the authenticating proxy."
-        )
-if not auth.login_enabled() and os.environ.get("ADMIN_PASSWORD", "") in ("", "changeme"):
-    # Basic mode: refuse to boot with an unset/default password — the admin UI
-    # has no other auth gate, so a weak password exposes every stored bot token.
-    raise RuntimeError(
-        "ADMIN_PASSWORD is unset or still 'changeme'. Set a strong ADMIN_PASSWORD, "
-        "or enable OAuth via OAUTH_ENABLED_PROVIDERS or proxy login via PROXY_AUTH_ENABLED."
-    )
-
+# Refuse to boot with an unsafe or incomplete auth configuration.
+settings.validate(auth.available_providers())
 
 app = FastAPI(title="notify-proxy", docs_url=None, redoc_url=None)
 
@@ -70,9 +49,9 @@ if ratelimit.enabled():
 if auth.oauth_enabled():
     app.add_middleware(
         SessionMiddleware,
-        secret_key=os.environ["SESSION_SECRET"],
+        secret_key=settings.session_secret,
         same_site="lax",
-        https_only=auth.BASE_URL.startswith("https"),
+        https_only=settings.base_url.startswith("https"),
     )
 
 @app.get("/health")

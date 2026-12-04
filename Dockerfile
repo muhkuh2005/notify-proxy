@@ -13,7 +13,7 @@ COPY app/ ./app/
 VOLUME ["/data"]
 
 # ADMIN_PASSWORD intentionally has no default — the app refuses to start
-# without one (see app/main.py). Pass it at runtime via env.
+# without one (see Settings.validate in app/config.py). Pass it at runtime via env.
 ENV DATABASE_URL=sqlite:////data/notify-proxy.db \
     LOG_LEVEL=INFO \
     ADMIN_USER=admin

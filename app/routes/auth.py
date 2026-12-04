@@ -8,6 +8,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from .. import auth
+from ..config import get_settings
 from ..database import get_db
 from ..models import User
 
@@ -43,9 +44,10 @@ def login_page(request: Request):
 def logout(request: Request):
     if auth.oauth_enabled():
         request.session.clear()
-    if auth.proxy_auth_enabled() and auth.PROXY_LOGOUT_URL:
+    logout_url = get_settings().proxy_auth_logout_url
+    if auth.proxy_auth_enabled() and logout_url:
         # The proxy holds the real login; only it can end that session.
-        return RedirectResponse(url=auth.PROXY_LOGOUT_URL, status_code=303)
+        return RedirectResponse(url=logout_url, status_code=303)
     return RedirectResponse(url="/login", status_code=303)
 
 
@@ -74,7 +76,8 @@ async def oauth_login(provider: str, request: Request):
         if not auth.issuer_matches(issuer, cfg.discovery_url):
             logger.warning("oauth issuer mismatch for %s: %r", provider, issuer)
             return RedirectResponse(url="/login?error=auth", status_code=303)
-    redirect_uri = f"{auth.BASE_URL}/auth/{provider}/callback" if auth.BASE_URL else request.url_for(
+    base_url = get_settings().base_url
+    redirect_uri = f"{base_url}/auth/{provider}/callback" if base_url else request.url_for(
         "oauth_callback", provider=provider
     )
     return await client.authorize_redirect(request, redirect_uri)

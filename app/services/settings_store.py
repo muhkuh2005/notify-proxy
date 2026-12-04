@@ -1,7 +1,6 @@
-import os
-
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..models import Setting
 
 
@@ -9,7 +8,7 @@ def get_setting(db: Session, key: str, default: str = "") -> str:
     row = db.query(Setting).filter(Setting.key == key).first()
     if row:
         return row.value
-    return os.environ.get(key.upper(), default)
+    return get_settings().env.get(key.upper(), default)
 
 
 def set_setting(db: Session, key: str, value: str) -> None:
