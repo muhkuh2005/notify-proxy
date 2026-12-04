@@ -4,9 +4,9 @@ testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py312"
-# 120 keeps E501 to a handful of real outliers (7 hits in app/ and tests/);
-# 100 would flag 125 lines and 88 would flag 358, which only a repo-wide
-# reformat could fix.
+# Measured on app/ and tests/ before this limit was set: 120 flagged 7 lines
+# (wrapped by hand), 100 would flag 125 and 88 would flag 358, which only a
+# repo-wide reformat could fix.
 line-length = 120
 
 [tool.ruff.lint]
@@ -14,9 +14,11 @@ line-length = 120
 # magic-value comparisons in application code. `ruff format` is not applied
 # repo-wide (it would rewrite most lines and break git blame).
 select = ["F", "E", "W", "B", "I", "UP", "PLR2004"]
-# B008: FastAPI declares dependencies and form fields as call defaults
-# (`Depends(...)`, `Form(...)`); that is the framework's idiom, not a bug.
-ignore = ["B008"]
+
+[tool.ruff.lint.flake8-bugbear]
+# B008 stays on for real call-in-default bugs; FastAPI's `Depends(...)` and
+# `Form(...)` defaults are the framework's idiom and are exempt.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Form"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert against literal expected values; naming each one hides intent.

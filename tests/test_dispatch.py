@@ -362,8 +362,8 @@ BACKUP = {"event": "backup_failed"}
 
 
 def test_event_filter_all_passes_everything(db):
-    p = _project(db, "ef-all")
-    b = _bot(db, "ef-all-b")  # event_filter defaults 'all'
+    p = _project(db, "ef-all")  # event_filter defaults 'all'
+    b = _bot(db, "ef-all-b")
     _dest(db, p, b)
     assert len(_run(p.id, TASK, db)) == 1
     assert len(_run(p.id, DEPLOY, db)) == 1
