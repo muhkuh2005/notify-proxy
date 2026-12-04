@@ -106,6 +106,19 @@ def test_derive_status_failure_words_in_message():
     assert _derive_status({"message": "deploy failed"}) == "failed"
 
 
+def test_derive_status_message_words_are_whole_words():
+    assert _derive_status({"message": "failover complete"}) == "unknown"
+    assert _derive_status({"message": "errorless run"}) == "unknown"
+    assert _derive_status({"message": "finished with errors"}) == "failed"
+    assert _derive_status({"message": "New version successfully deployed"}) == "success"
+
+
+def test_derive_status_camel_case_type_suffix():
+    assert _derive_status({}, "DeploymentFailed") == "failed"
+    assert _derive_status({}, "DeploymentSuccess") == "success"
+    assert _derive_status({}, "StatusChanged") == "StatusChanged"
+
+
 # ── _resolve_version ────────────────────────────────────────────────────────
 @pytest.mark.parametrize("info", [None, {}])
 def test_resolve_version_none_when_deployment_lookup_yields_nothing(monkeypatch, info):
@@ -142,6 +155,22 @@ def test_server_event_with_type_and_message_shows_both():
     })
     assert title == "❌ srv-9: Backup Failed"
     assert body == "<b>srv-9</b>  ❌\n<code>Backup Failed</code>\n\ndisk full"
+
+
+@pytest.mark.parametrize(("payload", "emoji"), [
+    # Coolify server events carry `event`, not `type`: the emoji must follow it,
+    # not substrings of the message.
+    ({"server_name": "s", "event": "backup_failed", "message": "Backup done"}, "❌"),
+    ({"server_name": "s", "event": "docker_cleanup_success",
+      "message": "graceful shutdown of 2 containers"}, "✅"),
+    ({"server_name": "s", "event": "docker_cleanup_failed", "message": "x"}, "❌"),
+    ({"server_name": "s", "event": "high_disk_usage", "message": "Disk at 91%"}, "⚠️"),
+    ({"server_name": "s", "message": "download finished"}, "✅"),
+    ({"server_name": "s", "message": "graceful shutdown complete"}, "ℹ️"),
+])
+def test_server_event_emoji_uses_explicit_signals(payload, emoji):
+    title, _ = _format_message(payload)
+    assert title.startswith(f"{emoji} s: ")
 
 
 # ── Malformed request bodies ────────────────────────────────────────────────
