@@ -12,7 +12,16 @@ VENV_PYTHON ?= python3
 
 PORT ?= 8000
 
-.PHONY: help install dev test lint lint-fix build smoke
+# `make lock` resolves on Linux and the oldest supported Python: pip-compile
+# writes only the packages the compiling interpreter and OS need (no markers),
+# so a 3.12 lock carries every backport 3.12 needs. CI installs the dev lock on
+# 3.12 and 3.14. pip-tools lives in its own venv, outside the locks; the
+# `stable` extra caps pip at a version this pip-tools release supports.
+LOCK_PYTHON ?= python3.12
+PIP_TOOLS_VERSION := 7.7.0
+PIP_COMPILE := .lock-venv/bin/pip-compile --generate-hashes --strip-extras --allow-unsafe --quiet $(PIP_COMPILE_ARGS)
+
+.PHONY: help install dev test lint lint-fix lock build smoke
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-9s %s\n", $$1, $$2}'
@@ -37,6 +46,14 @@ lint: ## Lint with ruff (same rules as CI)
 
 lint-fix: ## Apply ruff's safe autofixes
 	$(PYTHON) -m ruff check --fix .
+
+lock: ## Regenerate requirements*.txt from requirements*.in (PIP_COMPILE_ARGS=…)
+	@$(LOCK_PYTHON) -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else "Locks are compiled on Python 3.12, $(LOCK_PYTHON) is " + sys.version.split()[0] + ". Run: make lock LOCK_PYTHON=/path/to/python3.12")'
+	@test -x .lock-venv/bin/pip-compile && .lock-venv/bin/python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' \
+		|| $(LOCK_PYTHON) -m venv --clear .lock-venv
+	.lock-venv/bin/pip install --quiet "pip-tools[stable]==$(PIP_TOOLS_VERSION)"
+	$(PIP_COMPILE) --output-file=requirements.txt requirements.in
+	$(PIP_COMPILE) --output-file=requirements-dev.txt requirements-dev.in
 
 build: ## Build the Docker image as notify-proxy:local
 	docker build -t notify-proxy:local .

@@ -11,3 +11,4 @@ dist/
 .coverage
 htmlcov/
 .pytest_cache/
+.lock-venv/
