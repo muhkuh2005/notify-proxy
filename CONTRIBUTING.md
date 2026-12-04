@@ -46,6 +46,27 @@ when you change the Dockerfile or the dependencies.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
   messages (e.g. `fix(webhook): ...`, `feat(admin): ...`).
 
+## Dependency updates
+
+Dependabot opens weekly PRs for pip, GitHub Actions and the Docker base image.
+The [`Dependabot auto-merge`](.github/workflows/dependabot-auto-merge.yml)
+workflow enables auto-merge on minor and patch updates; GitHub merges them once
+the required checks pass. Major updates and Docker base-image updates need a
+manual review and merge.
+
+Auto-merge needs two repository settings, both set by an admin:
+
+- **Settings → General → Allow auto-merge** is on.
+- A branch protection rule or ruleset on `main` requires the status checks
+  `Tests (py3.12)`, `Tests (py3.14)` and `Analyze (Python)`. Without required
+  checks, auto-merge merges a PR as soon as it is enabled.
+
+A merge made with the default `GITHUB_TOKEN` starts no `push` workflows, so
+Build & Deploy does not run for it; the update ships with the next other push
+to `main`. To deploy auto-merged updates right away, store a PAT or GitHub App
+token with contents and pull-requests write access as the **Dependabot** secret
+`AUTOMERGE_TOKEN` (Settings → Secrets and variables → Dependabot).
+
 ## Reporting bugs / requesting features
 
 Use the issue templates. For security issues, see [SECURITY.md](SECURITY.md) —
