@@ -1,25 +1,23 @@
 import logging
-import os
 
 import httpx
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..models import Project
 
 logger = logging.getLogger(__name__)
 
-COOLIFY_BASE_URL = os.environ.get("COOLIFY_BASE_URL", "").rstrip("/")
-COOLIFY_TOKEN = os.environ.get("COOLIFY_TOKEN", "")
-
 
 def is_configured() -> bool:
-    return bool(COOLIFY_BASE_URL and COOLIFY_TOKEN)
+    settings = get_settings()
+    return bool(settings.coolify_base_url and settings.coolify_token)
 
 
 async def _get(client: httpx.AsyncClient, path: str) -> list[dict]:
     resp = await client.get(
-        f"{COOLIFY_BASE_URL}/api/v1/{path}",
-        headers={"Authorization": f"Bearer {COOLIFY_TOKEN}"},
+        f"{get_settings().coolify_base_url}/api/v1/{path}",
+        headers={"Authorization": f"Bearer {get_settings().coolify_token}"},
         timeout=10,
     )
     resp.raise_for_status()
@@ -33,8 +31,8 @@ async def _build_env_project_map(client: httpx.AsyncClient) -> dict[int, str]:
     mapping: dict[int, str] = {}
     for p in projects:
         detail_resp = await client.get(
-            f"{COOLIFY_BASE_URL}/api/v1/projects/{p['uuid']}",
-            headers={"Authorization": f"Bearer {COOLIFY_TOKEN}"},
+            f"{get_settings().coolify_base_url}/api/v1/projects/{p['uuid']}",
+            headers={"Authorization": f"Bearer {get_settings().coolify_token}"},
             timeout=10,
         )
         if detail_resp.status_code != httpx.codes.OK:
@@ -133,8 +131,8 @@ async def get_deployment_info(deployment_uuid: str) -> dict | None:
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.get(
-                f"{COOLIFY_BASE_URL}/api/v1/deployments/{deployment_uuid}",
-                headers={"Authorization": f"Bearer {COOLIFY_TOKEN}"},
+                f"{get_settings().coolify_base_url}/api/v1/deployments/{deployment_uuid}",
+                headers={"Authorization": f"Bearer {get_settings().coolify_token}"},
                 timeout=10,
             )
             resp.raise_for_status()

@@ -1,8 +1,9 @@
 """Coverage for app.services.verification, settings_store and the remaining
 branches of coolify_sync (skip rules, rollback, get_deployment_info).
 
-Module-level config (VERIFICATION_BOT_TOKEN, COOLIFY_*) is read at import time,
-so tests monkeypatch the module attributes. Coolify HTTP is mocked with respx,
+Config (VERIFICATION_BOT_TOKEN, COOLIFY_*, the env fallback of get_setting)
+comes from app.config, so tests change it with the override_settings fixture.
+Coolify HTTP is mocked with respx,
 as in tests/test_coolify_sync.py.
 """
 import asyncio
@@ -38,8 +39,8 @@ def clock(monkeypatch):
 
 
 @pytest.mark.parametrize("token, expected", [("123:abc", True), ("", False)])
-def test_verification_is_configured(monkeypatch, token, expected):
-    monkeypatch.setattr(verification, "VERIFICATION_BOT_TOKEN", token)
+def test_verification_is_configured(override_settings, token, expected):
+    override_settings(verification_bot_token=token)
     assert verification.is_configured() is expected
 
 
@@ -113,16 +114,16 @@ def db():
         s.close()
 
 
-def test_get_setting_falls_back_to_env_then_default(db, monkeypatch):
-    monkeypatch.delenv(KEY.upper(), raising=False)
+def test_get_setting_falls_back_to_env_then_default(db, override_settings):
+    override_settings(env={})
     assert settings_store.get_setting(db, KEY) == ""
     assert settings_store.get_setting(db, KEY, "dflt") == "dflt"
-    monkeypatch.setenv(KEY.upper(), "from-env")
+    override_settings(env={KEY.upper(): "from-env"})
     assert settings_store.get_setting(db, KEY, "dflt") == "from-env"
 
 
-def test_set_setting_inserts_then_updates_and_db_wins_over_env(db, monkeypatch):
-    monkeypatch.setenv(KEY.upper(), "from-env")
+def test_set_setting_inserts_then_updates_and_db_wins_over_env(db, override_settings):
+    override_settings(env={KEY.upper(): "from-env"})
     settings_store.set_setting(db, KEY, "v1")
     assert settings_store.get_setting(db, KEY) == "v1"
 
@@ -142,8 +143,8 @@ def test_set_setting_persists_across_sessions(db):
         other.close()
 
 
-def test_delete_setting_removes_row_and_restores_fallback(db, monkeypatch):
-    monkeypatch.delenv(KEY.upper(), raising=False)
+def test_delete_setting_removes_row_and_restores_fallback(db, override_settings):
+    override_settings(env={})
     settings_store.set_setting(db, KEY, "v1")
     settings_store.delete_setting(db, KEY)
     db.expire_all()
@@ -154,9 +155,8 @@ def test_delete_setting_removes_row_and_restores_fallback(db, monkeypatch):
 
 # ── coolify_sync ────────────────────────────────────────────────────────────
 @pytest.fixture
-def configured(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok-123")
+def configured(override_settings):
+    override_settings(coolify_base_url=BASE, coolify_token="tok-123")
 
 
 @pytest.fixture
@@ -266,9 +266,8 @@ DEPLOY_URL = f"{BASE}/api/v1/deployments/dep-1"
 
 
 @pytest.mark.parametrize("base, token", [("", "tok"), (BASE, "")])
-def test_get_deployment_info_unconfigured_returns_none_without_request(monkeypatch, base, token):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", base)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", token)
+def test_get_deployment_info_unconfigured_returns_none_without_request(override_settings, base, token):
+    override_settings(coolify_base_url=base, coolify_token=token)
     with respx.mock:  # no routes: any request would fail the test
         assert _run(coolify_sync.get_deployment_info("dep-1")) is None
 

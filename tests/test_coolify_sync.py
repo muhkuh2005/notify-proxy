@@ -1,15 +1,15 @@
 """Tests for app.services.coolify_sync.
 
 Covers:
-- is_configured() reflecting module-level COOLIFY_BASE_URL / COOLIFY_TOKEN
-  (these are read at import time, so we monkeypatch the module attributes).
+- is_configured() reflecting COOLIFY_BASE_URL / COOLIFY_TOKEN from the settings
+  (changed per test with the override_settings fixture).
 - sync_projects(db): creating Project rows from Coolify applications/servers,
   resolving coolify_project_name via the projects-detail endpoint, idempotent
   re-sync (update / skip, no duplicates), and graceful handling of empty and
   error responses.
 
 The Coolify HTTP API is mocked with respx. coolify_sync builds request URLs from
-the module-level COOLIFY_BASE_URL, so every test patches it to a known base and
+the COOLIFY_BASE_URL setting, so every test overrides it to a known base and
 mocks the matching endpoints:
     GET /api/v1/applications
     GET /api/v1/servers
@@ -38,10 +38,9 @@ def _run(coro):
 
 
 @pytest.fixture
-def configured(monkeypatch):
+def configured(override_settings):
     """Point the module at a known base URL + token for the duration of a test."""
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok-123")
+    override_settings(coolify_base_url=BASE, coolify_token="tok-123")
     return BASE
 
 
@@ -83,21 +82,18 @@ def _mock_endpoints(apps=None, servers=None, projects=None, project_details=None
 
 
 # ── is_configured ─────────────────────────────────────────────────────────────
-def test_is_configured_true_when_both_set(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok")
+def test_is_configured_true_when_both_set(override_settings):
+    override_settings(coolify_base_url=BASE, coolify_token="tok")
     assert coolify_sync.is_configured() is True
 
 
-def test_is_configured_false_without_token(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "")
+def test_is_configured_false_without_token(override_settings):
+    override_settings(coolify_base_url=BASE, coolify_token="")
     assert coolify_sync.is_configured() is False
 
 
-def test_is_configured_false_without_base_url(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", "")
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok")
+def test_is_configured_false_without_base_url(override_settings):
+    override_settings(coolify_base_url="", coolify_token="tok")
     assert coolify_sync.is_configured() is False
 
 
