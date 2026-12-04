@@ -59,12 +59,12 @@ def test_upsert_bootstrap_and_pending():
         db.close()
 
 
-def test_admin_email_bootstrap_requires_verified_email(monkeypatch):
+def test_admin_email_bootstrap_requires_verified_email(override_settings):
     """An OAUTH_ADMIN_EMAILS match must NOT grant admin on an unverified email."""
     from app import auth
     from app.database import SessionLocal
 
-    monkeypatch.setattr(auth, "ADMIN_EMAILS", {"boss@example.com"})
+    override_settings(oauth_admin_emails=frozenset({"boss@example.com"}))
     db = SessionLocal()
     try:
         db.query(User).delete()
