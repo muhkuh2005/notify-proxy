@@ -121,6 +121,7 @@ class _FakeOAuthClient:
 def test_register_providers_registers_configured_clients(monkeypatch, override_settings):
     fresh = OAuth()
     monkeypatch.setattr(auth, "oauth", fresh)  # never touch the real registry
+    monkeypatch.setattr(auth, "PROVIDERS", {})
     override_settings(oauth_enabled_providers=("github", "microsoft", "gitlab"), env={
         "GITHUB_CLIENT_ID": "gh-id",
         "GITHUB_CLIENT_SECRET": "gh-secret",
@@ -151,6 +152,7 @@ def test_register_providers_registers_configured_clients(monkeypatch, override_s
 def test_register_providers_skips_providers_without_client_id(monkeypatch, override_settings):
     fresh = OAuth()
     monkeypatch.setattr(auth, "oauth", fresh)
+    monkeypatch.setattr(auth, "PROVIDERS", {})
     # No GITHUB_CLIENT_ID, no MICROSOFT_TENANT.
     override_settings(oauth_enabled_providers=("github", "microsoft"), env={"MICROSOFT_CLIENT_ID": "ms-id"})
 

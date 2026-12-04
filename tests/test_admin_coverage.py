@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import auth
+from app.config import get_settings
 from app.database import SessionLocal, get_db
 from app.main import app
 from app.models import AuditLog, Bot, Destination, DestinationType, Project, Setting, User
@@ -59,7 +60,7 @@ class Recorder:
 
 
 @pytest.fixture(autouse=True)
-def net(monkeypatch):
+def net(monkeypatch, override_settings):
     """Replace every network-facing call admin.py can make with a recorder."""
     rec = Recorder()
 
@@ -98,7 +99,8 @@ def net(monkeypatch):
     monkeypatch.setattr("app.notifiers.telegram.get_updates", get_updates)
     monkeypatch.setattr("app.notifiers.mattermost.resolve_channel_id", resolve_channel_id)
     # get_setting falls back to the env var of the same name; keep tests hermetic.
-    monkeypatch.delenv("VERIFICATION_BOT_TOKEN", raising=False)
+    env = {k: v for k, v in get_settings().env.items() if k != "VERIFICATION_BOT_TOKEN"}
+    override_settings(verification_bot_token="", env=env)
     # Pending verification codes live in a module-global dict.
     monkeypatch.setattr(verification, "_pending", {})
     return rec

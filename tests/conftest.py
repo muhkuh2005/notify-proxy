@@ -39,6 +39,11 @@ def override_settings():
     ``override_settings(admin_user=...)`` replaces the given fields on top of
     the current settings, so several calls in one test add up; the original
     settings come back after the test.
+
+    Only code that calls `get_settings()` at request time sees the change.
+    Values consumed once at import (the database engine, the middleware stack
+    and its session secret in `app.main`, the OAuth registry built by
+    `auth._register_providers`) keep their import-time configuration.
     """
     original = config.get_settings()
 
