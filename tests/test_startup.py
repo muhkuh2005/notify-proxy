@@ -19,14 +19,17 @@ from tests.child_coverage import coverage_env
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # A valid Basic-mode environment for children; scenarios override pieces of it.
-_OAUTH_VARS = (
-    "OAUTH_ENABLED_PROVIDERS", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
-    "MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "SESSION_SECRET", "BASE_URL",
+# Every login-related variable of the parent is dropped, so a developer's own
+# OAuth or proxy setup cannot change what a child boots with.
+_LOGIN_VAR_PREFIXES = (
+    "OAUTH_", "GITHUB_", "MICROSOFT_", "GITLAB_", "GOOGLE_", "OIDC_", "PROXY_AUTH_",
 )
+_LOGIN_VARS = ("SESSION_SECRET", "BASE_URL")
 
 
 def _run_child(tmp_path, script: str, **env_overrides) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k not in _OAUTH_VARS}
+    env = {k: v for k, v in os.environ.items()
+           if k not in _LOGIN_VARS and not k.startswith(_LOGIN_VAR_PREFIXES)}
     env["DATABASE_URL"] = f"sqlite:///{(tmp_path / 'child.db').as_posix()}"
     env.update(coverage_env(tmp_path))
     env.update(env_overrides)
@@ -66,6 +69,97 @@ def test_oauth_mode_boots_with_session_and_ratelimit_middleware(tmp_path):
         RATELIMIT_ENABLED="true", RATELIMIT_LOGIN_PER_MIN="2", ADMIN_PASSWORD="",
     )
     assert "BOOT_OK" in result.stdout, result.stderr
+
+
+# ── OAuth providers registered from the environment ─────────────────────────
+# Each child boots in OAuth mode, mocks the providers' HTTP endpoints with respx
+# and checks what a browser sees: the login buttons and where /auth/<p>/login
+# sends it. Session cookies are Secure (https BASE_URL), hence the https client.
+_PROVIDER_PROBE = """
+    import base64
+    from urllib.parse import parse_qs, urlsplit
+
+    import httpx
+    import respx
+    from fastapi.testclient import TestClient
+
+    MS_META = "https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration"
+    MS_AUTHORIZE = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"
+    mock = respx.mock(assert_all_called=False)
+    mock.start()
+    meta = mock.get(MS_META.format(tenant=TENANT)).mock(return_value=httpx.Response(200, json={
+        "issuer": f"https://login.microsoftonline.com/{TENANT}/v2.0",
+        "authorization_endpoint": MS_AUTHORIZE.format(tenant=TENANT),
+        "token_endpoint": f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token",
+        "jwks_uri": f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys",
+    }))
+    token = mock.post("https://github.com/login/oauth/access_token").mock(
+        return_value=httpx.Response(200, json={"access_token": "gh-token", "token_type": "bearer"}))
+    mock.get("https://api.github.com/user").mock(return_value=httpx.Response(
+        200, json={"id": 4242, "login": "octocat", "email": "octo@example.com"}))
+
+    from app.main import app
+
+    c = TestClient(app, base_url="https://testserver")
+    page = c.get("/login").text
+    buttons = sorted(p for p in ("github", "microsoft", "gitlab") if f'href="/auth/{p}/login"' in page)
+    print("BUTTONS", ",".join(buttons))
+
+    def login(provider):
+        r = c.get(f"/auth/{provider}/login", follow_redirects=False)
+        if r.status_code != 302:
+            return r.status_code, None, {}
+        loc = r.headers["location"]
+        return r.status_code, loc.split("?")[0], parse_qs(urlsplit(loc).query)
+
+    print("GITLAB", login("gitlab")[0])
+    status, url, q = login("microsoft")
+    print("MICROSOFT", status, url == MS_AUTHORIZE.format(tenant=TENANT), meta.called,
+          q.get("client_id"), q.get("scope"))
+    status, url, q = login("github")
+    print("GITHUB", status, url, q.get("client_id"), q.get("scope"), q.get("redirect_uri"))
+    if status == 302:
+        # Finish the GitHub login: the token request must carry the client secret.
+        r = c.get("/auth/github/callback", params={"code": "c0de", "state": q["state"][0]},
+                  follow_redirects=False)
+        req = token.calls.last.request
+        creds = req.headers.get("authorization", "")
+        sent = base64.b64decode(creds.split()[-1]).decode() if creds else req.content.decode()
+        print("CALLBACK", r.status_code, r.headers.get("location"), "gh-secret" in sent)
+"""
+
+
+def test_oauth_providers_with_credentials_are_offered_and_wired(tmp_path):
+    result = _run_child(
+        tmp_path, "TENANT = 'contoso'\n" + textwrap.dedent(_PROVIDER_PROBE),
+        OAUTH_ENABLED_PROVIDERS="github,microsoft,gitlab", SESSION_SECRET="s" * 48,
+        BASE_URL="https://notify.example.test",
+        GITHUB_CLIENT_ID="gh-id", GITHUB_CLIENT_SECRET="gh-secret",
+        MICROSOFT_CLIENT_ID="ms-id", MICROSOFT_CLIENT_SECRET="ms-secret", MICROSOFT_TENANT="contoso",
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    # "gitlab" is enabled but has no client id: not offered, no login route.
+    assert "BUTTONS github,microsoft\n" in out, result.stderr
+    assert "GITLAB 404\n" in out
+    assert "MICROSOFT 302 True True ['ms-id'] ['openid email profile']\n" in out
+    assert ("GITHUB 302 https://github.com/login/oauth/authorize ['gh-id'] ['read:user user:email']"
+            " ['https://notify.example.test/auth/github/callback']\n") in out
+    # First user without an admin allowlist is bootstrapped to admin.
+    assert "CALLBACK 303 /admin True\n" in out
+
+
+def test_oauth_provider_without_client_id_is_skipped_and_tenant_defaults(tmp_path):
+    result = _run_child(
+        tmp_path, "TENANT = 'common'\n" + textwrap.dedent(_PROVIDER_PROBE),
+        OAUTH_ENABLED_PROVIDERS="github,microsoft", SESSION_SECRET="s" * 48,
+        BASE_URL="https://notify.example.test", MICROSOFT_CLIENT_ID="ms-id",
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "BUTTONS microsoft\n" in out, result.stderr
+    assert "MICROSOFT 302 True True ['ms-id'] ['openid email profile']\n" in out
+    assert "GITHUB 404 None None None None\n" in out
 
 
 def test_startup_migrates_legacy_projects_table(tmp_path):

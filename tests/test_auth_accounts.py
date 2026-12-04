@@ -1,19 +1,18 @@
-"""Gaps in app/auth.py and app/routes/auth.py not covered by the other auth tests.
+"""Accounts and access: existing-account updates, Basic auth, the login guards,
+the pending page and user management.
 
 The suite imports the app in Basic mode. OAuth mode is switched on per test by
 overriding ``oauth_enabled_providers`` in the settings (``oauth_enabled()`` reads
-them at call time), as tests/test_oauth_flow.py does. Routes that touch ``request.session``
-are called directly with a fake request; routes that do not are driven through
-TestClient.
+them at call time), as tests/test_oauth_flow.py does. The guards read
+``request.session``, which only exists in OAuth mode, so they are called directly
+with a fake request; everything else is driven through TestClient. Provider
+registration from the environment is covered at boot in tests/test_startup.py,
+the OAuth login and callback routes in tests/test_oauth_flow.py.
 """
-import asyncio
-import logging
 import types
 
 import pytest
-from authlib.integrations.starlette_client import OAuth
 from fastapi import HTTPException
-from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPBasicCredentials
 from fastapi.testclient import TestClient
 
@@ -22,7 +21,6 @@ from app.config import get_settings
 from app.database import SessionLocal, get_db
 from app.main import app
 from app.models import User
-from app.routes import auth as auth_routes
 
 PREFIX = "cov-auth-"
 
@@ -78,89 +76,6 @@ def _basic(user=None, password=None) -> HTTPBasicCredentials:
         username=get_settings().admin_user if user is None else user,
         password=get_settings().admin_password if password is None else password,
     )
-
-
-class _FakeResp:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def json(self):
-        return self._payload
-
-
-class _FakeOAuthClient:
-    """Stand-in for an authlib client; records what the routes ask of it."""
-
-    def __init__(self, token=None, responses=None, userinfo=None, get_error=None):
-        self.token = token or {}
-        self.responses = responses or {}
-        self.userinfo_payload = userinfo
-        self.get_error = get_error
-        self.redirect_uris = []
-        self.userinfo_calls = 0
-
-    async def authorize_redirect(self, request, redirect_uri):
-        self.redirect_uris.append(str(redirect_uri))
-        return RedirectResponse(url=f"https://provider.example/authorize?redirect_uri={redirect_uri}",
-                                status_code=302)
-
-    async def authorize_access_token(self, request):
-        return self.token
-
-    async def get(self, path, token=None):
-        if self.get_error:
-            raise self.get_error
-        return _FakeResp(self.responses[path])
-
-    async def userinfo(self, token=None):
-        self.userinfo_calls += 1
-        return self.userinfo_payload
-
-
-# ── Provider registration ───────────────────────────────────────────────────
-def test_register_providers_registers_configured_clients(monkeypatch, override_settings):
-    fresh = OAuth()
-    monkeypatch.setattr(auth, "oauth", fresh)  # never touch the real registry
-    monkeypatch.setattr(auth, "PROVIDERS", {})
-    override_settings(oauth_enabled_providers=("github", "microsoft", "gitlab"), env={
-        "GITHUB_CLIENT_ID": "gh-id",
-        "GITHUB_CLIENT_SECRET": "gh-secret",
-        "MICROSOFT_CLIENT_ID": "ms-id",
-        "MICROSOFT_CLIENT_SECRET": "ms-secret",
-        "MICROSOFT_TENANT": "contoso",
-    })
-
-    auth._register_providers()
-
-    gh = fresh.create_client("github")
-    assert gh.client_id == "gh-id" and gh.client_secret == "gh-secret"
-    assert gh.authorize_url == "https://github.com/login/oauth/authorize"
-    assert gh.access_token_url == "https://github.com/login/oauth/access_token"
-    assert gh.client_kwargs == {"scope": "read:user user:email"}
-
-    ms = fresh.create_client("microsoft")
-    assert ms.client_id == "ms-id" and ms.client_secret == "ms-secret"
-    assert ms._server_metadata_url == (
-        "https://login.microsoftonline.com/contoso/v2.0/.well-known/openid-configuration"
-    )
-    assert ms.client_kwargs == {"scope": "openid email profile"}
-
-    # "gitlab" is enabled but has no integration: it is not offered at login.
-    assert auth.available_providers() == ["github", "microsoft"]
-
-
-def test_register_providers_skips_providers_without_client_id(monkeypatch, override_settings):
-    fresh = OAuth()
-    monkeypatch.setattr(auth, "oauth", fresh)
-    monkeypatch.setattr(auth, "PROVIDERS", {})
-    # No GITHUB_CLIENT_ID, no MICROSOFT_TENANT.
-    override_settings(oauth_enabled_providers=("github", "microsoft"), env={"MICROSOFT_CLIENT_ID": "ms-id"})
-
-    auth._register_providers()
-
-    assert fresh.create_client("github") is None
-    assert "/common/v2.0/" in fresh.create_client("microsoft")._server_metadata_url  # default tenant
-    assert auth.available_providers() == ["microsoft"]
 
 
 # ── upsert_user on an existing account ──────────────────────────────────────
@@ -223,18 +138,17 @@ def test_admin_ui_rejects_wrong_basic_password(client):
     assert r.headers["www-authenticate"] == 'Basic realm="notify-proxy admin"'
 
 
-def test_check_basic_rejects_wrong_username():
-    with pytest.raises(HTTPException) as e:
-        auth._check_basic(_basic(user=get_settings().admin_user + "x"))
-    assert e.value.status_code == 401
+def test_admin_ui_rejects_wrong_basic_username(client):
+    settings = get_settings()
+    r = client.get("/admin", auth=(settings.admin_user + "x", settings.admin_password))
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"] == 'Basic realm="notify-proxy admin"'
 
 
-def test_check_basic_rejects_everything_without_configured_password(override_settings):
+def test_admin_ui_rejects_everything_without_configured_password(override_settings, client):
     # Even the "matching" empty password must not open the admin UI.
     override_settings(admin_password="")
-    with pytest.raises(HTTPException) as e:
-        auth._check_basic(_basic(password=""))
-    assert e.value.status_code == 401
+    assert client.get("/admin", auth=(get_settings().admin_user, "")).status_code == 401
 
 
 # ── require_login / require_user / require_admin ────────────────────────────
@@ -298,91 +212,6 @@ def test_pending_page_renders_for_pending_user(client):
     assert r.status_code == 200
     assert "Awaiting approval" in r.text
     assert "Waiting Wanda" in r.text and "wait@example.com" in r.text
-
-
-# ── /auth/{provider}/login ──────────────────────────────────────────────────
-def test_oauth_login_404_when_oauth_disabled(override_settings, client):
-    override_settings(oauth_enabled_providers=())
-    assert client.get("/auth/github/login", follow_redirects=False).status_code == 404
-
-
-def test_oauth_login_404_for_unknown_provider(oauth_on, monkeypatch, client):
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: None)
-    r = client.get("/auth/nope/login", follow_redirects=False)
-    assert r.status_code == 404 and r.json()["detail"] == "unknown provider"
-
-
-def test_oauth_login_uses_base_url_for_callback(oauth_on, monkeypatch, client, override_settings):
-    fake = _FakeOAuthClient()
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: fake)
-    override_settings(base_url="https://notify.example.test")
-
-    r = client.get("/auth/github/login", follow_redirects=False)
-
-    assert fake.redirect_uris == ["https://notify.example.test/auth/github/callback"]
-    assert r.status_code == 302 and r.headers["location"].startswith("https://provider.example/authorize")
-
-
-def test_oauth_login_derives_callback_from_request_without_base_url(oauth_on, monkeypatch, client, override_settings):
-    fake = _FakeOAuthClient()
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: fake)
-    override_settings(base_url="")
-
-    r = client.get("/auth/microsoft/login", follow_redirects=False)
-
-    assert fake.redirect_uris == ["http://testserver/auth/microsoft/callback"]
-    assert r.status_code == 302
-
-
-# ── /auth/{provider}/callback edge cases ────────────────────────────────────
-def test_callback_provider_without_userinfo_mapping_is_rejected(oauth_on, monkeypatch, db):
-    # A registered client for a provider the callback has no profile mapping
-    # for yields no subject -> no account is created.
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: _FakeOAuthClient(token={"t": 1}))
-    req = _req()
-    before = db.query(User).count()
-
-    resp = asyncio.run(auth_routes.oauth_callback("gitlab", req, db))
-
-    assert resp.status_code == 303 and resp.headers["location"] == "/login?error=userinfo"
-    assert db.query(User).count() == before and "uid" not in req.session
-
-
-def test_callback_userinfo_fetch_error_redirects_and_logs(oauth_on, monkeypatch, db, caplog):
-    fake = _FakeOAuthClient(token={"access_token": "t"}, get_error=RuntimeError("github down"))
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: fake)
-    req = _req()
-    before = db.query(User).count()
-
-    with caplog.at_level(logging.WARNING, logger="app.routes.auth"):
-        resp = asyncio.run(auth_routes.oauth_callback("github", req, db))
-
-    assert resp.headers["location"] == "/login?error=userinfo"
-    assert db.query(User).count() == before and "uid" not in req.session
-    assert any("oauth userinfo failed for github" in r.getMessage() for r in caplog.records)
-
-
-def test_callback_microsoft_userinfo_endpoint_and_preferred_username(oauth_on, monkeypatch, db, override_settings):
-    # No id_token claims in the token -> the userinfo endpoint is queried. The
-    # preferred_username fallback fills the email but must never satisfy the
-    # (privileged) admin allowlist.
-    override_settings(oauth_admin_emails=frozenset({"boss@corp.example.com"}))
-    fake = _FakeOAuthClient(
-        token={"access_token": "t"},
-        userinfo={"sub": f"{PREFIX}ms", "name": "Boss?", "preferred_username": "boss@corp.example.com",
-                  "email_verified": True},
-    )
-    monkeypatch.setattr(auth.oauth, "create_client", lambda provider: fake)
-    req = _req()
-
-    resp = asyncio.run(auth_routes.oauth_callback("microsoft", req, db))
-
-    assert fake.userinfo_calls == 1
-    assert resp.headers["location"] == "/pending"
-    u = db.query(User).filter(User.provider_sub == f"{PREFIX}ms").one()
-    assert u.email == "boss@corp.example.com"
-    assert u.role == "user" and u.status == "pending"
-    assert req.session["uid"] == u.id
 
 
 # ── User management pages ───────────────────────────────────────────────────
