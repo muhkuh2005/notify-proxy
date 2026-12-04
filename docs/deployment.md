@@ -6,7 +6,8 @@ follows from files in this repository:
 - [`docker-compose.yaml`](../docker-compose.yaml): the Coolify application
 - [`Dockerfile`](../Dockerfile): the image
 - [`.github/workflows/build-and-deploy.yml`](../.github/workflows/build-and-deploy.yml): build, attest, deploy
-- [`.github/actions/coolify-deploy/action.yml`](../.github/actions/coolify-deploy/action.yml): deploy trigger and polling
+- [`.github/actions/coolify-deploy/action.yml`](../.github/actions/coolify-deploy/action.yml) and
+  [`deploy.sh`](../.github/actions/coolify-deploy/deploy.sh): deploy trigger and polling
 
 Values the repository does not contain (host names, domains, UUIDs, tokens)
 are marked **set in Coolify UI** or **set in GitHub settings**. Look them up
@@ -135,8 +136,8 @@ Actions**.
 | `REGISTRY_URL` | secret | `build` | Required, even if Coolify pulls from GHCR: the build always logs in to this registry and pushes to it. Host (and optional path) of the private registry. The image is pushed as `${REGISTRY_URL}/notify-proxy:<sha>` and `:main`. |
 | `REGISTRY_USER` | secret | `build` | Required. User for `docker login` to `REGISTRY_URL`. |
 | `REGISTRY_PASS` | secret | `build` | Required. Password or token for `docker login` to `REGISTRY_URL`. |
-| `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI). Empty: the deploy step logs a warning and succeeds without deploying. |
-| `COOLIFY_TOKEN` | secret | `deploy` | Coolify API token, sent as `Authorization: Bearer` on the trigger and on every status poll. Needs permission to deploy the application and read its deployments. |
+| `COOLIFY_NOTIFY_PROXY_WEBHOOK` | secret | `deploy` | Deploy webhook URL of the Coolify application (form `https://<coolify>/api/v1/deploy?uuid=...`, shown in Coolify UI). Required: if it is empty or contains no http(s) URL, the deploy job fails. |
+| `COOLIFY_TOKEN` | secret | `deploy` | Coolify API token, sent as `Authorization: Bearer` on the trigger and on every status poll. Needs permission to deploy the application and read its deployments. Required: if it is empty, the deploy job fails. |
 | `RUNNER_LABELS` | variable | `build`, `attest`, `deploy` | JSON value for `runs-on` (the *ci* job uses `ubuntu-latest` from `ci.yml`), e.g. `"ubuntu-latest"` or `["self-hosted","linux"]`. Unset: `ubuntu-latest`. The build step runs `mkdir -p /var/cache/buildkit/notify-proxy` without `sudo`, so the runner user must be able to create that directory. A persistent runner keeps the cache between runs. |
 | `GITHUB_TOKEN` | automatic | `build`, `attest` | Pushes to `ghcr.io` and stores the attestations. Nothing to set; the jobs request `packages: write` (and `id-token`, `attestations`, `artifact-metadata` for `attest`). |
 
@@ -162,7 +163,9 @@ and of the runs waiting behind it only the newest is kept (the workflow's
    If any of these fails, nothing is built or deployed.
 2. **build** checks out the commit and builds `linux/amd64` with BuildKit,
    passing the commit as `SOURCE_COMMIT` (image label
-   `org.opencontainers.image.revision`). It pushes four tags in one go:
+   `org.opencontainers.image.revision`). The Dockerfile installs the runtime
+   dependencies with `pip install --require-hashes` from the locked
+   `requirements.txt`. It pushes four tags in one go:
    `${REGISTRY_URL}/notify-proxy:<sha>`, `${REGISTRY_URL}/notify-proxy:main`,
    `ghcr.io/muhkuh2005/notify-proxy:<sha>` and
    `ghcr.io/muhkuh2005/notify-proxy:main`. `<sha>` is the full 40-character
@@ -171,14 +174,23 @@ and of the runs waiting behind it only the newest is kept (the workflow's
 3. **attest** (parallel to deploy) generates a CycloneDX SBOM for the GHCR
    image and pushes signed build-provenance and SBOM attestations. A failure
    here does not block the deploy.
-4. **deploy** runs the `coolify-deploy` composite action:
-   1. `POST` to `COOLIFY_NOTIFY_PROXY_WEBHOOK` with the bearer token
+4. **deploy** runs the `coolify-deploy` composite action, which executes
+   `deploy.sh`:
+   1. Fails at once if `COOLIFY_NOTIFY_PROXY_WEBHOOK` or `COOLIFY_TOKEN` is
+      empty, or if the webhook secret contains no http(s) URL. A green deploy
+      job therefore means Coolify reported the deployment as finished.
+   2. `POST` to `COOLIFY_NOTIFY_PROXY_WEBHOOK` with the bearer token
       (redirects keep the `POST`; Coolify 4.2.0 rejects `GET` there).
-   2. Reads the `deployment_uuid` from the response; no UUID fails the job.
-   3. Polls `<coolify>/api/v1/deployments/<uuid>` every 5 s, up to 144 times.
+      A failed trigger request fails the job.
+   3. Reads the `deployment_uuid` from the response; no UUID fails the job
+      and logs the start of Coolify's response.
+   4. Polls `<coolify>/api/v1/deployments/<uuid>` every 5 s, up to 144 times
+      (about 12 minutes plus request time; each request is limited to 30 s).
       `finished` passes the job; `failed`, `failed-with-errors`, `error`,
-      `cancelled` and `cancelled-by-user` fail it. Note that the job's
-      `timeout-minutes: 10` ends it before the action's own 12-minute limit.
+      `cancelled` and `cancelled-by-user` fail it, and so does an HTTP 4xx
+      answer other than 404, 408 or 429 (e.g. a token without read access).
+      Reaching the attempt limit fails the job, and the job's
+      `timeout-minutes: 15` bounds the whole step.
 5. Coolify runs the compose deployment: it pulls `NOTIFY_PROXY_IMAGE` again
    (`pull_policy: always`) and replaces the container. The data volume stays.
 
