@@ -129,12 +129,12 @@ def db():
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
+def offline(monkeypatch, override_settings):
     # deployment_uuid would trigger a Coolify API lookup; no version line here.
     async def no_info(_uuid):
         return None
     monkeypatch.setattr(webhook.coolify_sync, "get_deployment_info", no_info)
-    monkeypatch.setattr(webhook, "COOLIFY_INCOMING_TOKEN", COOLIFY_TOKEN)
+    override_settings(coolify_incoming_token=COOLIFY_TOKEN)
 
 
 class _FakeSMTP:
