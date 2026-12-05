@@ -1,5 +1,5 @@
-"""Gaps in app/routes/webhook.py: status derivation, version lookup misses,
-server-event formatting, malformed bodies, and per-destination send wiring.
+"""Gaps in app/routes/webhook.py: malformed bodies and per-destination send
+wiring. The pure formatting helpers are tested in tests/test_webhook_format.py.
 
 Every notifier is stubbed so nothing leaves the process; stubs record their
 arguments so tests can assert what would have been sent.
@@ -14,7 +14,6 @@ from app.database import SessionLocal, get_db
 from app.main import app
 from app.models import Bot, Destination, DestinationType, Project
 from app.routes import webhook
-from app.routes.webhook import _derive_status, _format_message, _resolve_version
 
 PREFIX = "cov-wh-"
 
@@ -93,94 +92,6 @@ def _dispatch(db, project, payload):
     db.expire_all()
     p = db.get(Project, project.id)
     return asyncio.run(webhook._dispatch(p, payload, db))
-
-
-# ── _derive_status ──────────────────────────────────────────────────────────
-def test_derive_status_from_success_flag():
-    assert _derive_status({"success": True}) == "success"
-    assert _derive_status({"success": False}) == "failed"
-
-
-def test_derive_status_failure_words_in_message():
-    assert _derive_status({"message": "Build ERROR in step 3"}) == "failed"
-    assert _derive_status({"message": "deploy failed"}) == "failed"
-
-
-def test_derive_status_message_words_are_whole_words():
-    assert _derive_status({"message": "failover complete"}) == "unknown"
-    assert _derive_status({"message": "errorless run"}) == "unknown"
-    assert _derive_status({"message": "Task errored"}) == "failed"
-    assert _derive_status({"message": "New version successfully deployed"}) == "success"
-    assert _derive_status({"message": "App redeployed"}) == "success"
-    # Success words win over failure words, as before.
-    assert _derive_status({"message": "Deployed successfully with no errors"}) == "success"
-    # down/timeout make an alarm (see _is_error) but not a "failed" title.
-    assert _derive_status({"message": "Timeout raised to 60s"}) == "unknown"
-
-
-def test_derive_status_camel_case_type_suffix():
-    assert _derive_status({}, "DeploymentFailed") == "failed"
-    assert _derive_status({}, "DeploymentSuccess") == "success"
-    assert _derive_status({}, "StatusChanged") == "StatusChanged"
-    assert _derive_status({"event": "deployment-cancelled"}) == "cancelled"
-
-
-# ── _resolve_version ────────────────────────────────────────────────────────
-@pytest.mark.parametrize("info", [None, {}])
-def test_resolve_version_none_when_deployment_lookup_yields_nothing(monkeypatch, info):
-    seen = []
-
-    async def lookup(uuid):
-        seen.append(uuid)
-        return info
-    monkeypatch.setattr("app.services.coolify_sync.get_deployment_info", lookup)
-
-    assert asyncio.run(_resolve_version({"deployment_uuid": "dep-1"})) is None
-    assert seen == ["dep-1"]
-
-
-# ── Server-event formatting ─────────────────────────────────────────────────
-def test_server_event_without_type_uses_message_once_and_links_url():
-    title, body = _format_message({
-        "server_name": "edge-1",
-        "message": "Docker cleanup finished",
-        "url": "https://coolify.example/server/1",
-    })
-    assert title == "✅ edge-1: Docker cleanup finished"
-    # The label equals the message, so it is not repeated as a <code> line.
-    assert body == (
-        "<b>edge-1</b>  ✅\n"
-        '<a href="https://coolify.example/server/1">https://coolify.example/server/1</a>\n'
-        "\nDocker cleanup finished"
-    )
-
-
-def test_server_event_with_type_and_message_shows_both():
-    title, body = _format_message({
-        "server_uuid": "srv-9", "type": "BackupFailed", "message": "disk full",
-    })
-    assert title == "❌ srv-9: Backup Failed"
-    assert body == "<b>srv-9</b>  ❌\n<code>Backup Failed</code>\n\ndisk full"
-
-
-@pytest.mark.parametrize(("payload", "emoji"), [
-    # Coolify server events carry `event`, not `type`: the emoji must follow it,
-    # not substrings of the message.
-    ({"server_name": "s", "event": "backup_failed", "message": "Backup done"}, "❌"),
-    ({"server_name": "s", "event": "docker_cleanup_success",
-      "message": "graceful shutdown of 2 containers"}, "✅"),
-    ({"server_name": "s", "event": "docker_cleanup_failed", "message": "x"}, "❌"),
-    ({"server_name": "s", "event": "high_disk_usage", "message": "Disk at 91%"}, "⚠️"),
-    ({"server_name": "s", "event": "high_disk_usage", "success": False}, "⚠️"),
-    ({"server_name": "s", "event": "backup_success_with_s3_warning", "success": True,
-      "message": "Database backup succeeded locally, S3 upload failed"}, "⚠️"),
-    ({"server_name": "s", "status": "cancelled"}, "⚠️"),
-    ({"server_name": "s", "message": "download finished"}, "✅"),
-    ({"server_name": "s", "message": "graceful shutdown complete"}, "ℹ️"),
-])
-def test_server_event_emoji_uses_explicit_signals(payload, emoji):
-    title, _ = _format_message(payload)
-    assert title.startswith(f"{emoji} s: ")
 
 
 # ── Malformed request bodies ────────────────────────────────────────────────

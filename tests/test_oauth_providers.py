@@ -43,12 +43,13 @@ def test_google_uses_google_discovery():
 
 def test_github_and_microsoft_keep_working():
     cfgs = _configs(["github", "microsoft"], GITHUB_CLIENT_ID="g", MICROSOFT_CLIENT_ID="m",
-                    MICROSOFT_TENANT="contoso")
+                    MICROSOFT_CLIENT_SECRET="ms-secret", MICROSOFT_TENANT="contoso")
     assert cfgs["github"].kind == "github"
     assert cfgs["github"].label == "GitHub"
     assert cfgs["microsoft"].kind == "oidc"
     assert cfgs["microsoft"].label == "Microsoft"
     assert "contoso" in cfgs["microsoft"].register_kwargs["server_metadata_url"]
+    assert cfgs["microsoft"].register_kwargs["client_secret"] == "ms-secret"
 
 
 def test_provider_without_client_id_is_skipped():
