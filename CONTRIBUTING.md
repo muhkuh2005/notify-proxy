@@ -71,6 +71,31 @@ image. The locks install on Linux and macOS; on Windows, use WSL.
 Dependabot reads the same files, proposes updates for direct and transitive
 packages, and regenerates both locks in its pull requests.
 
+## Database schema changes
+
+The schema is managed by [Alembic](https://alembic.sqlalchemy.org/); the
+revisions live in `app/migrations/versions/`. The app upgrades its database to
+the newest revision on every start, so never change the schema only in
+`app/models.py`. After a model change, add a revision. Autogenerate against a
+fresh, empty database file, not your long-lived `make dev` database (an old
+database differs from the models in ways that are not part of your change):
+
+```bash
+rm -f /tmp/np-migrate.db
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic upgrade head   # fresh DB at head
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic revision --autogenerate -m "add foo to projects"
+```
+
+The CLI sorts the new file's imports with ruff. Review it before committing:
+autogenerate misses some changes (e.g. renames). Changing a column's type or
+constraints needs a table rebuild on SQLite; autogenerate writes those changes
+as `with op.batch_alter_table(...)`, which does that. Add a test in
+`tests/test_migrations.py` for anything that touches existing rows. `make test`
+fails while a model change has no matching revision.
+
+`0001_baseline` cannot be downgraded: it adopted databases that already held
+data, and undoing it would drop every table.
+
 ## Pull requests
 
 - Keep changes focused; one logical change per PR.

@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _import_app_with(password_env: dict) -> subprocess.CompletedProcess:
-    # Own SQLite file: the child runs create_all/ALTERs and must not contend
+    # Own SQLite file: the child runs the migrations and must not contend
     # with connections the parent test session holds open.
     with tempfile.TemporaryDirectory(prefix="notify-proxy-guard-") as db_dir:
         env = {**os.environ, "DATABASE_URL": f"sqlite:///{db_dir}/guard.db"}

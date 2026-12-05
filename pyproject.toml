@@ -29,3 +29,17 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Form"]
 # only create merge conflicts; drop this entry and fix the remaining hits once
 # #47 has landed.
 "app/routes/webhook.py" = ["E731", "E501", "I001", "B905"]
+
+# For the `alembic` CLI only (writing new revisions, see CONTRIBUTING.md). The
+# app itself builds its Alembic config in app/migrations/__init__.py, because
+# the Docker image does not contain this file.
+[tool.alembic]
+script_location = "%(here)s/app/migrations"
+prepend_sys_path = ["."]
+
+# Sort the imports of every generated revision (autogenerate adds some).
+[[tool.alembic.post_write_hooks]]
+name = "ruff"
+type = "module"
+module = "ruff"
+options = "check --select I --fix REVISION_SCRIPT_FILENAME"

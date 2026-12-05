@@ -1,7 +1,7 @@
 """Import-time behaviour of app.main / app.database, plus small core gaps.
 
 ``app.main`` and ``app.database`` make their decisions at import time (optional
-middleware, additive migrations, SQLite pragmas). Re-importing
+middleware, schema migrations, SQLite pragmas). Re-importing
 them in this process would replace the shared ``app`` object other test files
 attach ``dependency_overrides`` to, so every import-time scenario runs in a
 child interpreter with its own SQLite file.
