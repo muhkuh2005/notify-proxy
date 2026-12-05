@@ -224,6 +224,10 @@ https://<your-host>/webhook/coolify/<COOLIFY_INCOMING_TOKEN>
 
 Then open the admin UI, **Sync from Coolify**, and attach Telegram/ntfy destinations to each project.
 
+## Deployment
+
+The production setup (Coolify application, pipeline secrets and variables, deploy flow, rollback to a commit image, token rotation, backup) is documented in [docs/deployment.md](docs/deployment.md).
+
 ## Tech stack
 
 FastAPI · SQLAlchemy 2 · SQLite · Jinja2 · httpx. Runs as a single container (`uvicorn`).
