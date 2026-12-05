@@ -209,7 +209,7 @@ the public URL. A `Referrer-Policy: no-referrer` header makes browsers send
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Health check (`{"status":"ok"}`) |
+| `GET` | `/health` | Health check: queries the database over its own connection; `200 {"status":"ok"}`, or `503 {"status":"error"}` when the database is missing, unmigrated or unreachable (exception class in the server log) |
 | `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
 | `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
 | `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth/proxy login when enabled) |

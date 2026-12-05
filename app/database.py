@@ -1,6 +1,8 @@
 import os
+import sqlite3
+from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -33,11 +35,53 @@ def check_sqlite_path(url: str) -> None:
 
 check_sqlite_path(DATABASE_URL)
 
+def _sqlite_file(url: str) -> str | None:
+    """Absolute path of the SQLite file behind ``url``, or None for other databases."""
+    parsed = make_url(url)
+    database = parsed.database
+    if not parsed.drivername.startswith("sqlite") or not database or database == ":memory:":
+        return None
+    return os.path.abspath(database)
+
+
+# SQLAlchemy's defaults, spelled out so tests can exhaust the pool on purpose.
+POOL_SIZE = 5
+POOL_MAX_OVERFLOW = 10
+
+# Below the compose healthcheck timeout (3 s), so a busy database answers
+# "unhealthy" instead of the probe itself timing out.
+HEALTH_TIMEOUT_SECONDS = 2
+
+
+def check_database(url: str) -> None:
+    """Raise if the database at ``url`` cannot answer a query right now.
+
+    For a SQLite file the probe opens its own short-lived connection instead
+    of using the pool: a pooled connection keeps a deleted file readable, and
+    waiting for a free pool slot can outlast the healthcheck. ``mode=rw``
+    refuses to create a missing file, and querying ``projects`` fails on a
+    file that exists but was never migrated (e.g. a recreated empty volume).
+    """
+    path = _sqlite_file(url)
+    if path is None:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return
+    uri = f"{Path(path).as_uri()}?mode=rw"
+    conn = sqlite3.connect(uri, uri=True, timeout=HEALTH_TIMEOUT_SECONDS)
+    try:
+        conn.execute("SELECT 1 FROM projects LIMIT 1").fetchall()
+    finally:
+        conn.close()
+
+
 _sqlite = DATABASE_URL.startswith("sqlite")
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30} if _sqlite else {},
     pool_pre_ping=True,
+    pool_size=POOL_SIZE,
+    max_overflow=POOL_MAX_OVERFLOW,
 )
 
 if _sqlite:

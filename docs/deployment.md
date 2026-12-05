@@ -52,7 +52,9 @@ flowchart LR
   Coolify UI**; the compose file carries no router labels.
 - SQLite lives in the named volume `data`, mounted at `/data`
   (`DATABASE_URL=sqlite:////data/notify-proxy.db`).
-- The compose healthcheck calls `GET /health` every 10 s.
+- The compose healthcheck calls `GET /health` every 10 s. The endpoint queries
+  the SQLite file and answers 503 when it is missing, unmigrated or
+  unreachable, so a lost volume turns the container unhealthy.
 - Coolify itself sends its deployment notifications to the app's
   `/webhook/coolify/<COOLIFY_INCOMING_TOKEN>` endpoint through the proxy.
 
