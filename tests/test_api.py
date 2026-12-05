@@ -1,7 +1,20 @@
 """Integration tests against the FastAPI app via TestClient."""
-from fastapi.testclient import TestClient
+import logging
+import sqlite3
+import time
+from contextlib import ExitStack
 
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
+
+from app import main
+from app.database import check_database, engine
 from app.main import app
+
+# SQLAlchemy's QueuePool default; the app does not change it.
+DEFAULT_MAX_OVERFLOW = 10
 
 client = TestClient(app)
 
@@ -10,6 +23,88 @@ def test_health():
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
+
+
+def _sqlite_file_engine(path, *, with_schema=True):
+    """An engine on a new SQLite file; with the app's ``projects`` table unless told otherwise."""
+    conn = sqlite3.connect(path)
+    if with_schema:
+        conn.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY)")
+        conn.commit()
+    conn.close()
+    return create_engine(f"sqlite:///{path}")
+
+
+def test_check_database_accepts_a_migrated_sqlite_file(tmp_path):
+    check_database(_sqlite_file_engine(tmp_path / "ok.db"))
+
+
+def test_check_database_fails_when_the_sqlite_file_was_deleted(tmp_path):
+    path = tmp_path / "gone.db"
+    db_engine = _sqlite_file_engine(path)
+    # A pooled connection keeps the deleted inode readable; the probe must
+    # not reuse it.
+    with db_engine.connect() as held:
+        held.execute(text("SELECT 1 FROM projects")).fetchall()
+        path.unlink()
+        with pytest.raises(sqlite3.OperationalError):
+            check_database(db_engine)
+    assert not path.exists()  # the probe must not recreate an empty file
+
+
+def test_check_database_fails_on_a_file_without_schema(tmp_path):
+    # The file was replaced by an empty one while the app runs.
+    with pytest.raises(sqlite3.OperationalError):
+        check_database(_sqlite_file_engine(tmp_path / "empty.db", with_schema=False))
+
+
+def test_check_database_queries_the_given_in_memory_engine():
+    memory = create_engine("sqlite://")
+    with pytest.raises(OperationalError):
+        check_database(memory)  # no projects table in this database
+    with memory.begin() as conn:
+        conn.execute(text("CREATE TABLE projects (id INTEGER PRIMARY KEY)"))
+    check_database(memory)
+
+
+def test_check_database_follows_sqlite_uri_urls(tmp_path, monkeypatch):
+    # URI-style URLs are opened by the driver, not as a plain path: the probe
+    # must go through the engine instead of misreading them as a file name.
+    _sqlite_file_engine(tmp_path / "x.db")
+    monkeypatch.chdir(tmp_path)
+    check_database(create_engine("sqlite:///file:x.db?uri=true"))
+
+
+def test_check_database_probes_the_app_engine_by_default():
+    check_database()
+
+
+def test_health_reports_503_with_the_sqlite_error_name(monkeypatch, caplog):
+    def unavailable():
+        err = sqlite3.OperationalError("unable to open database file /data/notify-proxy.db")
+        err.sqlite_errorname = "SQLITE_CANTOPEN"
+        raise err
+
+    monkeypatch.setattr(main, "check_database", unavailable)
+    with caplog.at_level(logging.WARNING, logger="app.main"):
+        resp = client.get("/health")
+    assert resp.status_code == 503
+    assert resp.json() == {"status": "error"}
+    assert "OperationalError SQLITE_CANTOPEN" in caplog.text
+    assert "/data" not in caplog.text  # the driver message may carry paths
+
+
+def test_health_answers_fast_while_the_connection_pool_is_exhausted():
+    # Busy request handlers may hold every pooled connection; the probe must
+    # not wait for one (the compose healthcheck gives up after 3 s).
+    with ExitStack() as stack:
+        while engine.pool.checkedout() < engine.pool.size() + DEFAULT_MAX_OVERFLOW:
+            stack.enter_context(engine.connect())
+        started = time.monotonic()
+        resp = client.get("/health")
+        elapsed = time.monotonic() - started
+    assert resp.status_code == 200
+    assert elapsed < 2
 
 
 def test_unknown_project_webhook_404():
