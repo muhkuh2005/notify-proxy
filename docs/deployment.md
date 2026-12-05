@@ -53,8 +53,11 @@ flowchart LR
 - SQLite lives in the named volume `data`, mounted at `/data`
   (`DATABASE_URL=sqlite:////data/notify-proxy.db`).
 - The compose healthcheck calls `GET /health` every 10 s. The endpoint queries
-  the SQLite file and answers 503 when it is missing, unmigrated or
-  unreachable, so a lost volume turns the container unhealthy.
+  the SQLite file over its own connection and answers 503 when the file is
+  deleted or replaced by an empty one while the app runs, or stays locked
+  for more than 2 s. A container that restarts on a lost volume creates a
+  fresh, empty database at boot and reports healthy: check the project list
+  after an incident.
 - Coolify itself sends its deployment notifications to the app's
   `/webhook/coolify/<COOLIFY_INCOMING_TOKEN>` endpoint through the proxy.
 
