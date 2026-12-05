@@ -304,18 +304,78 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 def _is_cross_site(request: Request) -> bool:
     """True for a browser request that another site triggered (v5.0.0-3.5.1).
 
-    The proxy's login cookie rides along on every request, so a state-changing
-    request must prove it comes from this origin.
+    Browsers attach Basic credentials and the proxy's login cookie to
+    cross-site requests, and the SameSite=Lax OAuth session cookie to requests
+    from sibling subdomains, so a state-changing request must prove it comes
+    from this origin.
     """
     if getattr(request, "method", "GET").upper() in _SAFE_METHODS:
         return False
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site:
         return fetch_site not in ("same-origin", "none")
+    # Browsers send Sec-Fetch-* only to HTTPS (and localhost) origins.
     origin = request.headers.get("origin")
     if origin:
-        return urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+        return not _is_own_origin(origin, request.headers.get("host", ""))
     return False  # no browser metadata: not a browser, so no CSRF
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _endpoint(url: str) -> tuple[str, str, int | None] | None:
+    """(scheme, lowercase host, port with the scheme's default filled in), or
+    None when the URL names no host (e.g. `null`, `file://`)."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname, port or _DEFAULT_PORTS.get(scheme)
+
+
+def _is_own_origin(origin: str, host: str) -> bool:
+    """Origin names this app: by the Host header, or by BASE_URL when a reverse
+    proxy rewrites Host. Browsers drop default ports from Origin, so ports are
+    compared with the default filled in."""
+    own = _endpoint(origin)
+    if own is None:
+        return False
+    scheme, hostname, port = own
+    # Host carries no scheme: read it with the origin's, as before.
+    by_host = _endpoint(f"{scheme}://{host}") if host else None
+    if by_host is not None and by_host[1:] == (hostname, port):
+        return True
+    base_url = get_settings().base_url
+    return bool(base_url) and _endpoint(base_url) == own
+
+
+def _for_log(value: str | None) -> str:
+    return (value or "")[:200].replace("\r", "").replace("\n", "")
+
+
+def reject_cross_site(request: Request) -> None:
+    """403 for a cross-site state-changing request, in every auth mode.
+
+    Runs first in every require_* guard body, so a forged request never acts
+    and, without an Authorization header, never opens a Basic login prompt.
+    Routes without a guard are not checked: `/webhook/*` and `/health`
+    (server-to-server) and the GET-only login, logout and OAuth routes.
+    """
+    if not _is_cross_site(request):
+        return
+    headers = request.headers
+    logger.warning(
+        "Rejected cross-site request: Sec-Fetch-Site=%r Origin=%r Host=%r BASE_URL set=%s. "
+        "If this was your own admin page behind a proxy that rewrites Host, set BASE_URL to the public URL.",
+        _for_log(headers.get("sec-fetch-site")), _for_log(headers.get("origin")),
+        _for_log(headers.get("host")), bool(get_settings().base_url),
+    )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
 
 
 def _proxy_user(request: Request, db: Session) -> User | None:
@@ -326,8 +386,6 @@ def _proxy_user(request: Request, db: Session) -> User | None:
     sub = _header(request, settings.proxy_auth_uid_header)
     if not sub:
         return None
-    if _is_cross_site(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
     email = _header(request, settings.proxy_auth_email_header)
     name = _header(request, settings.proxy_auth_name_header)
     u = db.query(User).filter(User.provider == PROXY_PROVIDER, User.provider_sub == sub).first()
@@ -365,6 +423,7 @@ def require_login(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """Any authenticated principal (used for the 'pending approval' page)."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -379,6 +438,7 @@ def require_user(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """An approved user (or admin). Pending -> /pending, blocked -> 403."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -396,6 +456,7 @@ def require_admin(
     db: Session = Depends(get_db),
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
