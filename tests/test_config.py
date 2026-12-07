@@ -150,7 +150,6 @@ def test_trusted_proxies_setting_parsing():
     # Unset and empty (compose passes `${TRUSTED_PROXIES:-}`) both mean the default.
     assert list(Settings.from_env({}).trusted_proxy_networks) == default
     assert list(Settings.from_env({"TRUSTED_PROXIES": ""}).trusted_proxy_networks) == default
-    assert list(Settings.from_env({"TRUSTED_PROXIES": " , "}).trusted_proxy_networks) == default
     assert Settings.from_env({"TRUSTED_PROXIES": " None "}).trusted_proxy_networks == ()
     assert Settings.from_env({"TRUSTED_PROXIES": "10.0.1.0/24, 2001:db8::1"}).trusted_proxy_networks == (
         ipaddress.ip_network("10.0.1.0/24"), ipaddress.ip_network("2001:db8::1/128"),

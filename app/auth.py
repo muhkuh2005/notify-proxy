@@ -23,6 +23,7 @@ import ipaddress
 import logging
 import re
 import secrets as _secrets
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -32,6 +33,8 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy.orm import Session
 
+from . import ratelimit
+from .client_address import client_ip
 from .config import env_flag, get_settings
 from .database import get_db
 from .models import User
@@ -259,17 +262,31 @@ def _basic_admin() -> User:
     )
 
 
-def _check_basic(credentials: HTTPBasicCredentials | None) -> User:
+def _check_basic(request: Request, credentials: HTTPBasicCredentials | None) -> User:
+    """The Basic admin, or 401; 429 while the client has RATELIMIT_LOGIN_PER_MIN
+    failed Basic logins in the last minute (v5.0.0-6.3.1).
+
+    The limit is checked before the credentials are compared, so a limited
+    client learns nothing about a guess; only wrong credentials are counted.
+    """
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         headers={"WWW-Authenticate": 'Basic realm="notify-proxy admin"'},
     )
     settings = get_settings()
     if credentials is None or not settings.admin_password:
-        raise unauthorized
+        raise unauthorized  # not a login attempt: not counted
+    limited = ratelimit.enabled()
+    if limited:
+        ip, now = client_ip(request), time.monotonic()
+        if ratelimit.basic_login_limited(ip, now):
+            # No WWW-Authenticate: the browser shows this instead of a new prompt.
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="rate limit exceeded")
     ok_user = _secrets.compare_digest(credentials.username.encode(), settings.admin_user.encode())
     ok_pass = _secrets.compare_digest(credentials.password.encode(), settings.admin_password.encode())
     if not (ok_user and ok_pass):
+        if limited:
+            ratelimit.record_basic_failure(ip, now)
         raise unauthorized
     return _basic_admin()
 
@@ -425,7 +442,7 @@ def require_login(
     """Any authenticated principal (used for the 'pending approval' page)."""
     reject_cross_site(request)
     if not login_enabled():
-        return _check_basic(credentials)
+        return _check_basic(request, credentials)
     u = _session_user(request, db)
     if u is None:
         raise _redirect("/login")
@@ -440,7 +457,7 @@ def require_user(
     """An approved user (or admin). Pending -> /pending, blocked -> 403."""
     reject_cross_site(request)
     if not login_enabled():
-        return _check_basic(credentials)
+        return _check_basic(request, credentials)
     u = _session_user(request, db)
     if u is None:
         raise _redirect("/login")
@@ -458,7 +475,7 @@ def require_admin(
 ) -> User:
     reject_cross_site(request)
     if not login_enabled():
-        return _check_basic(credentials)
+        return _check_basic(request, credentials)
     u = _session_user(request, db)
     if u is None:
         raise _redirect("/login")

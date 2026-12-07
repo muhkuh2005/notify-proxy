@@ -32,4 +32,6 @@ USER 10001:10001
 EXPOSE 8000
 
 # --no-access-log: the access log would record webhook tokens from the URL path.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# --no-proxy-headers: request.client stays the TCP peer; the app itself decides
+# whose X-Forwarded-For counts (TRUSTED_PROXIES, app/client_address.py).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]

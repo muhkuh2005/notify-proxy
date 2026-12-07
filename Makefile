@@ -36,7 +36,7 @@ install: ## Create .venv and install runtime + dev dependencies
 dev: ## Run the app with auto-reload on http://127.0.0.1:8000 (PORT=… to change)
 	ADMIN_PASSWORD="$${ADMIN_PASSWORD:-dev}" \
 	DATABASE_URL="$${DATABASE_URL:-sqlite:///./notify-proxy.db}" \
-	$(PYTHON) -m uvicorn app.main:app --reload --port $(PORT)
+	$(PYTHON) -m uvicorn app.main:app --reload --port $(PORT) --no-proxy-headers
 
 test: ## Run the test suite with the CI coverage gate
 	$(PYTHON) -m pytest -q --cov=app --cov-branch --cov-report=term-missing --cov-fail-under=99

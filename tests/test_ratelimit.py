@@ -22,6 +22,11 @@ def test_allow_sliding_window():
         assert _allow("k", 3, 1000.0 + i * 0.1) is True
     assert _allow("k", 3, 1000.5) is False          # 4th within the 60s window
     assert _allow("k", 3, 1000.0 + 61) is True       # window slid → old hits expired
+    # Only hits older than the window expire.
+    assert _allow("k", 3, 1090.0) is True
+    assert _allow("k", 3, 1100.0) is True
+    assert _allow("k", 3, 1110.0) is False           # 1061, 1090, 1100 are within the window
+    assert _allow("k", 3, 1122.0) is True            # 1061 expired, 1090 and 1100 not
 
 
 def test_middleware_returns_429_over_limit():

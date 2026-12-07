@@ -21,6 +21,9 @@ from types import MappingProxyType
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 DEFAULT_DATABASE_URL = "sqlite:////data/notify-proxy.db"
+# Peers whose X-Forwarded-For is believed when TRUSTED_PROXIES is unset or empty:
+# loopback and the private ranges, where a reverse proxy on a Docker network lives.
+DEFAULT_TRUSTED_PROXIES = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
 
 
 def env_flag(env: Mapping[str, str], key: str) -> bool:
@@ -31,7 +34,8 @@ def _csv(raw: str) -> list[str]:
     return [part.strip().lower() for part in raw.split(",") if part.strip()]
 
 
-def parse_trusted_proxies(raw: str) -> list[IPNetwork]:
+def parse_trusted_proxies(raw: str, name: str) -> list[IPNetwork]:
+    """Comma list of addresses/networks; `name` (the variable) goes into the error."""
     networks = []
     for part in raw.split(","):
         part = part.strip()
@@ -40,7 +44,7 @@ def parse_trusted_proxies(raw: str) -> list[IPNetwork]:
         try:
             networks.append(ipaddress.ip_network(part, strict=False))
         except ValueError as exc:
-            raise ValueError(f"PROXY_AUTH_TRUSTED_PROXIES: invalid address or network {part!r}") from exc
+            raise ValueError(f"{name}: invalid address or network {part!r}") from exc
     return networks
 
 
@@ -50,7 +54,7 @@ def trusted_networks_or_none(raw: str) -> list[IPNetwork]:
     `Settings.validate` reports the error at boot; never trust a half-parsed list.
     """
     try:
-        return parse_trusted_proxies(raw)
+        return parse_trusted_proxies(raw, "PROXY_AUTH_TRUSTED_PROXIES")
     except ValueError:
         return []
 
@@ -93,6 +97,8 @@ class Settings:
     ratelimit_enabled: bool = True
     ratelimit_login_per_min: int = 10
     ratelimit_webhook_per_min: int = 120
+    # Peers whose X-Forwarded-For names the client: "" = DEFAULT_TRUSTED_PROXIES, "none" = nobody.
+    trusted_proxies: str = ""
 
     env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}), repr=False)
 
@@ -124,6 +130,7 @@ class Settings:
             ratelimit_enabled=env.get("RATELIMIT_ENABLED", "true").lower() not in ("false", "0", "no"),
             ratelimit_login_per_min=int(env.get("RATELIMIT_LOGIN_PER_MIN", "10")),
             ratelimit_webhook_per_min=int(env.get("RATELIMIT_WEBHOOK_PER_MIN", "120")),
+            trusted_proxies=env.get("TRUSTED_PROXIES", ""),
             env=MappingProxyType(dict(env)),
         )
 
@@ -140,12 +147,21 @@ class Settings:
     def proxy_trusted_networks(self) -> tuple[IPNetwork, ...]:
         return tuple(trusted_networks_or_none(self.proxy_auth_trusted_proxies))
 
+    @cached_property
+    def trusted_proxy_networks(self) -> tuple[IPNetwork, ...]:
+        """Parsed TRUSTED_PROXIES; raises ValueError on an invalid entry (see `validate`)."""
+        raw = self.trusted_proxies.strip()
+        if raw.lower() == "none":
+            return ()
+        return tuple(parse_trusted_proxies(raw or DEFAULT_TRUSTED_PROXIES, "TRUSTED_PROXIES"))
+
     def validate(self, available_providers: Sequence[str]) -> None:
         """Refuse to boot with an unsafe or incomplete auth configuration.
 
         `available_providers` are the enabled OAuth providers that have
         credentials (see `auth.available_providers`).
         """
+        self.trusted_proxy_networks  # noqa: B018  (raises ValueError on an invalid TRUSTED_PROXIES)
         if self.oauth_enabled:
             # OAuth mode: a signed session cookie is mandatory; Basic password is not used.
             if not self.session_secret:
@@ -158,7 +174,7 @@ class Settings:
                 )
         if self.proxy_auth_enabled:
             # Proxy mode: identity headers are only safe from known proxy addresses.
-            parse_trusted_proxies(self.proxy_auth_trusted_proxies)  # raises on a bad entry
+            parse_trusted_proxies(self.proxy_auth_trusted_proxies, "PROXY_AUTH_TRUSTED_PROXIES")  # raises
             if not self.proxy_trusted_networks:
                 raise RuntimeError(
                     "PROXY_AUTH_ENABLED is set but PROXY_AUTH_TRUSTED_PROXIES is empty. "
