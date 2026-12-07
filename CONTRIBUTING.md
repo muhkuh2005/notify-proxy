@@ -4,7 +4,7 @@ Thanks for your interest in improving notify-proxy!
 
 ## Development setup
 
-Requirements: Python 3.12 or newer (CI tests 3.12 and 3.14), `make`. On
+Requirements: Python 3.12 or newer (CI tests 3.12 and 3.15, the version of the image), `make`. On
 Debian/Ubuntu also `python3-venv` (`sudo apt install python3-venv`). If
 `python3` is older than 3.12, pick the interpreter: `make install
 VENV_PYTHON=python3.12`. No other
@@ -127,7 +127,7 @@ Auto-merge needs three things, all set by an admin:
 
 - **Settings → General → Allow auto-merge** is on.
 - Branch protection on `main` requires the status checks `Tests (py3.12)`,
-  `Tests (py3.14)`, `Docker image smoke test` and `Analyze (Python)`. Without
+  `Tests (py3.15)`, `Docker image smoke test` and `Analyze (Python)`. Without
   required checks, auto-merge merges a PR as soon as it is enabled.
 - The **Dependabot** secret `AUTOMERGE_TOKEN` (Settings → Secrets and variables
   → Dependabot) holds a fine-grained personal access token for this repository

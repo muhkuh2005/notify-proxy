@@ -163,7 +163,7 @@ and of the runs waiting behind it only the newest is kept (the workflow's
 > from another branch publishes that branch as `:main` and deploys it.
 
 1. **ci** calls the reusable workflow `.github/workflows/ci.yml` for exactly
-   this commit: `make lint` and `make test` on Python 3.12 and 3.14, and
+   this commit: `make lint` and `make test` on Python 3.12 and 3.15, and
    `make smoke`, which builds the image and checks `/health` and `/admin`.
    If any of these fails, nothing is built or deployed.
 2. **build** checks out the commit and builds `linux/amd64` with BuildKit,
