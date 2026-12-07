@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, ratelimit, security_log
+from . import auth, ratelimit, security_headers, security_log
 from .config import get_settings
 from .database import check_database, engine
 from .migrations import upgrade_to_head
@@ -44,6 +44,9 @@ if auth.oauth_enabled():
         same_site="lax",
         https_only=settings.base_url.startswith("https"),
     )
+
+# Added last, so it is the outermost layer: rate-limit answers get the headers too.
+app.add_middleware(security_headers.SecurityHeadersMiddleware)
 
 
 @app.exception_handler(security_log.AccessDenied)
