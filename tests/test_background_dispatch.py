@@ -221,7 +221,7 @@ def test_dispatch_logs_a_destination_that_errors_unexpectedly(db, monkeypatch, c
     with caplog.at_level(logging.ERROR, logger="app.routes.webhook"):
         results = asyncio.run(webhook._dispatch(project, {"status": "finished"}, db))
 
-    assert results == []
+    assert results == [{"dest_id": d.id, "type": d.type, "ok": False, "error": "internal"}]
     assert f"dest={d.id}" in caplog.text
     assert "defekt" in caplog.text
 
