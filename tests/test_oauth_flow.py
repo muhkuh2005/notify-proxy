@@ -83,8 +83,9 @@ class _FakeClient:
 
 
 def _fake_request():
-    """A minimal request whose ``.session`` is a plain mutable dict."""
-    return types.SimpleNamespace(session={})
+    """A minimal request whose ``.session`` is a plain mutable dict; no peer,
+    headers or matched route (read by `security_log.log_event`)."""
+    return types.SimpleNamespace(session={}, client=None, headers={}, scope={})
 
 
 def _patch_client(monkeypatch, client):

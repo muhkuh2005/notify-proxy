@@ -58,8 +58,9 @@ def override_settings():
 
 @pytest.fixture
 def fresh_limiter(monkeypatch):
-    """An empty rate limiter (keys and sweep schedule) for one test."""
+    """An empty rate limiter (keys, logged periods, sweep schedule) for one test."""
     from app import ratelimit
 
     monkeypatch.setattr(ratelimit, "_hits", {})
+    monkeypatch.setattr(ratelimit, "_limited_until", {})
     monkeypatch.setattr(ratelimit, "_next_sweep", 0.0)

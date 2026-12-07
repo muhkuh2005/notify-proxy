@@ -13,6 +13,7 @@ from ..models import AuditLog, Bot, Destination, DestinationType, FilterMode, Pr
 from ..notifiers import discord, mattermost, slack
 from ..notifiers import email as email_notifier
 from ..notifiers import telegram as telegram_notifier
+from ..security_log import AccessDenied
 from ..services import coolify_sync, settings_store, verification
 
 router = APIRouter()
@@ -43,7 +44,7 @@ def _safe_redirect(path: str, status_code: int = 303) -> RedirectResponse:
 
 def _ensure_can_edit(user: User, owner_id: int | None) -> None:
     if not can_edit(user, owner_id):
-        raise HTTPException(status_code=403, detail="Not allowed for this resource")
+        raise AccessDenied("Not allowed for this resource", "not_owner", user)
 
 
 def _visible_bots(db: Session, user: User) -> list[Bot]:
@@ -155,7 +156,7 @@ async def destination_add(
         raise HTTPException(status_code=400, detail="bot not found")
     # May only attach bots you are allowed to use (own or global; admin: any).
     if not can_view(user, bot.owner_id, bot.visibility):
-        raise HTTPException(status_code=403, detail="Not allowed to use this bot")
+        raise AccessDenied("Not allowed to use this bot", "bot_not_usable", user)
 
     if bot.type == DestinationType.telegram and not telegram_chat_id.strip():
         raise HTTPException(status_code=400, detail="telegram_chat_id required for Telegram bot")

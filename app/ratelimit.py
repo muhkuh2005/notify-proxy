@@ -7,8 +7,11 @@ spam, and to failed HTTP Basic logins (`basic_login_limited`, used by
 swept once per window and the key count is capped, so the state stays bounded.
 Disable or tune via env (RATELIMIT_ENABLED, RATELIMIT_LOGIN_PER_MIN,
 RATELIMIT_WEBHOOK_PER_MIN); TRUSTED_PROXIES decides the client address.
+The first denial per limited period of a key logs `ratelimit.exceeded`
+(RFC 0011).
 """
 import ipaddress
+import logging
 import threading
 import time
 from collections import deque
@@ -18,10 +21,12 @@ from starlette.responses import JSONResponse
 
 from .client_address import client_ip
 from .config import get_settings
+from .security_log import log_event
 
 WINDOW = 60.0
 MAX_KEYS = 10_000                    # ponytail: fixed cap, a setting if anyone hits it
 _hits: dict[str, deque] = {}
+_limited_until: dict[str, float] = {}  # key -> end of its logged limited period
 _lock = threading.Lock()             # _check_basic runs in FastAPI's threadpool
 _next_sweep = 0.0
 
@@ -51,6 +56,8 @@ def _sweep(now: float) -> None:
     cutoff = now - WINDOW
     for key in [k for k, dq in _hits.items() if not dq or dq[-1] < cutoff]:
         del _hits[key]
+    for key in [k for k, until in _limited_until.items() if until < now]:
+        del _limited_until[key]
 
 
 def _hits_for(key: str, now: float, create: bool) -> deque | None:
@@ -63,7 +70,9 @@ def _hits_for(key: str, now: float, create: bool) -> deque | None:
         if not create:
             return None
         if len(_hits) >= MAX_KEYS:
-            del _hits[next(iter(_hits))]
+            oldest = next(iter(_hits))
+            del _hits[oldest]
+            _limited_until.pop(oldest, None)
         dq = _hits[key] = deque()
     cutoff = now - WINDOW
     while dq and dq[0] < cutoff:
@@ -99,6 +108,22 @@ def record_basic_failure(ip: str, now: float) -> None:
         _hits_for(_basic_key(ip), now, create=True).append(now)
 
 
+def first_denial(key: str, now: float) -> bool:
+    """True once per limited period of key; call right after a denial with
+    the same now. The period ends at _hits[key][0] + WINDOW (denials are not
+    recorded), or now + WINDOW when the key has no hits (limit 0)."""
+    with _lock:
+        if now <= _limited_until.get(key, float("-inf")):
+            return False
+        dq = _hits.get(key)
+        _limited_until[key] = dq[0] + WINDOW if dq else now + WINDOW
+        return True
+
+
+def basic_first_denial(ip: str, now: float) -> bool:
+    return first_denial(_basic_key(ip), now)
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
@@ -109,6 +134,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         else:
             return await call_next(request)
 
-        if not _allow(f"{bucket}:{rate_key(client_ip(request))}", limit, time.monotonic()):
+        key, now = f"{bucket}:{rate_key(client_ip(request))}", time.monotonic()
+        if not _allow(key, limit, now):
+            if first_denial(key, now):
+                log_event(logging.WARNING, "ratelimit.exceeded", request, bucket=bucket, limit=limit)
             return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
         return await call_next(request)

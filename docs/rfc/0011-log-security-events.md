@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | `draft` |
+| Status | `implemented` |
 | Author | muhkuh2005 |
 | Created | 2026-12-07 |
 | Updated | 2026-12-07 |
@@ -46,7 +46,7 @@ credentials)` taking the request, the limit for failed Basic logins, and the
 eviction of idle keys in `app/ratelimit.py`.
 
 `require_admin` refuses blocked users with 403, as `require_user` does (a
-separate fix, landing before this RFC). This RFC logs that refusal.
+separate fix, landed in commit 728be80). This RFC logs that refusal.
 
 ## 2. Goals / Non-goals
 
@@ -59,7 +59,12 @@ separate fix, landing before this RFC). This RFC logs that refusal.
   payload.
 - A 429 is logged once per client and bucket per limited period, not per
   request.
-- No request produces more than one `app.security` line.
+- No request produces more than two `app.security` lines. Two happen only when a
+  login event and a refusal fall into the same request: in proxy mode a request
+  that creates or changes the user (`auth.login_success`) and is then refused
+  (`authz.denied` or `auth.login_denied`); with OAuth and proxy both enabled an
+  identity header from an untrusted peer (`auth.login_failure`) followed by a
+  refused session user. Every other request produces at most one.
 
 **Non-goals**
 - Re-enabling the access log, an access log with masked paths.
@@ -193,9 +198,15 @@ Details per call site:
 - **`_check_basic(request, credentials)`** (signature from RFC 0012):
   `reason='no_credentials'` when `credentials is None` (no `user` field);
   otherwise `reason='bad_credentials'` with `user=credentials.username`.
+  The first 401 branch is `credentials is None or not settings.admin_password`;
+  with credentials and no admin password (Basic mode refuses to boot without
+  one) it logs `bad_credentials`.
   Never the password, never which of user or password was wrong. When RFC
-  0012's limit refuses the request (429), log `ratelimit.exceeded`
-  `bucket='basic'` instead, once per period (3.5), and no `basic_failure`.
+  0012's limit refuses the request (429; only with `RATELIMIT_ENABLED`, after
+  `ratelimit.basic_login_limited(ip, now)` returned `True`), log
+  `ratelimit.exceeded` `bucket='basic'` `limit=ratelimit_login_per_min`
+  instead, once per period (3.5, `ratelimit.basic_first_denial(ip, now)`),
+  and no `basic_failure`.
 - **Webhooks**: no extra field. `route` already tells the two routes apart.
   The token, the body and headers are not logged.
 - **OAuth callback**: `provider` is the path parameter, logged only after
@@ -226,7 +237,9 @@ One new module-level dict in `app/ratelimit.py`, next to `_hits`:
 `_limited_until: dict[str, float] = {}` (key as in `_hits`, value a
 `time.monotonic()` time), guarded by the same lock as `_hits` and evicted by
 the same idle-key sweep (RFC 0012): an entry whose value is in the past is
-dropped. No database change, no migration.
+dropped. When `_hits` is at `MAX_KEYS` and drops its oldest key (RFC 0012),
+the `_limited_until` entry of that key goes too, so both dicts stay within
+`MAX_KEYS`. No database change, no migration.
 
 ### 3.4 Affected code
 
@@ -234,12 +247,14 @@ dropped. No database change, no migration.
 |---|---|
 | `app/security_log.py` | new: `logger`, `for_log`, `log_event`, `AccessDenied` |
 | `app/main.py` | `_log_access_denied` exception handler |
-| `app/ratelimit.py` | `_limited_until`; log on first denial (middleware and Basic limit); sweep drops past entries |
+| `app/ratelimit.py` | `_limited_until`; `first_denial`, `basic_first_denial`; log on first denial in the middleware; sweep drops past entries; `MAX_KEYS` eviction drops the evicted key's entry |
 | `app/auth.py` | `_for_log` removed (CSRF warning uses `security_log.for_log`); log calls in `_check_basic`, `_proxy_user`, `require_user`, `require_admin`; `AccessDenied` in `require_admin` |
 | `app/routes/auth.py` | log calls in `oauth_callback`, `_start_session` |
 | `app/routes/admin.py` | `AccessDenied` in `_ensure_can_edit` and `destination_add` |
 | `app/routes/webhook.py` | log calls before both `HTTPException(status_code=404, detail="unknown token")` |
 | `tests/test_security_log.py` | new: the acceptance tests in 6 |
+| `tests/conftest.py` | `fresh_limiter` also empties `_limited_until` |
+| `tests/test_oauth_flow.py`, `tests/test_proxy_auth.py`, `tests/test_authz.py`, `tests/test_auth_accounts.py` | fake requests gain `client`, `headers`, `scope` (7) |
 
 ### 3.5 Constraints and invariants
 
@@ -247,22 +262,32 @@ dropped. No database change, no migration.
   *allowed* (for Basic: *failed*) attempts; denials are not recorded. So the
   limited period of a key ends exactly when `_hits[key][0] + WINDOW` has
   passed. `_limited_until` records that the period was already logged. A
-  helper in `app/ratelimit.py`, called under the lock right after a denial:
+  function in `app/ratelimit.py`, called right after `_allow` (middleware) or
+  `basic_login_limited` (`_check_basic`) returned a denial with the same
+  `now`. Both of those return a plain `bool` and release the lock
+  (`tests/test_ratelimit.py` asserts `_allow(...) is True/False`), so
+  `first_denial` takes the lock itself; its check-and-set is atomic, so two
+  concurrent denials never both return `True`:
 
   ```python
-  def _first_denial(key: str, now: float) -> bool:
+  def first_denial(key: str, now: float) -> bool:
       """True once per limited period of key."""
-      if now <= _limited_until.get(key, float("-inf")):
-          return False
-      dq = _hits.get(key)
-      _limited_until[key] = dq[0] + WINDOW if dq else now + WINDOW  # limit 0: no hits
-      return True
+      with _lock:
+          if now <= _limited_until.get(key, float("-inf")):
+              return False
+          dq = _hits.get(key)
+          _limited_until[key] = dq[0] + WINDOW if dq else now + WINDOW  # limit 0: no hits
+          return True
+
+
+  def basic_first_denial(ip: str, now: float) -> bool:
+      return first_denial(_basic_key(ip), now)
   ```
 
   The pruning in `app/ratelimit.py` drops entries `< now - WINDOW`, so a
   denial at `now == dq[0] + WINDOW` is still inside the period (strict
   comparison above). `log_event` is called after the lock is released.
-- **Flood bound.** At most one `app.security` line per request. The limits
+- **Flood bound.** At most two `app.security` lines per request (see Goals). The limits
   themselves (webhook and login buckets, failed Basic logins, the client key)
   are defined by RFC 0012; once a client is limited it gets 429 and, per
   period, one `ratelimit.exceeded` line instead of per-request lines. Lines
@@ -329,8 +354,12 @@ with the conftest defaults (`ADMIN_USER=admin`, `ADMIN_PASSWORD=test-password`,
 trusted proxy under RFC 0012's default, so `X-Forwarded-For` sets
 `client_ip`. Rate-limit tests build a `Starlette` sub-app with
 `RateLimitMiddleware` as `tests/test_ratelimit.py` does (the conftest
-disables the middleware on the main app), clear `_hits` and `_limited_until`,
-and use a fresh `X-Forwarded-For` address per test. OAuth and proxy criteria
+disables the middleware on the main app), clear `_hits` and `_limited_until`
+with the `fresh_limiter` fixture of `tests/conftest.py`, and use a fresh
+`X-Forwarded-For` address per test. A test that moves the clock replaces the
+module attribute (`app.ratelimit.time`, `app.auth.time`) with a fake clock, as
+`tests/test_basic_limit.py` does; it never patches `time.monotonic` itself,
+which the event loop also reads. OAuth and proxy criteria
 (7–12) call `oauth_callback`, `_proxy_user`, `require_user` and
 `require_admin` directly with the fake requests of their test files; those
 fakes carry no matched route, so their lines have no `route=` and the
@@ -358,8 +387,8 @@ criteria check the listed `key=value` parts with `in`, not the whole message.
 5. **Given** `ratelimit_webhook_per_min=2`, **when** one client sends 5
    requests to `/webhook/x`, **then** requests 3–5 get 429 and there is exactly
    one `WARNING` line `event=ratelimit.exceeded client_ip='<ip>' bucket='webhook' limit='2'`
-   (no `route=`); **and when** the clock passes `dq[0] + WINDOW` (patch
-   `app.ratelimit.time.monotonic`) and the client again sends 3 requests,
+   (no `route=`); **and when** the clock passes `dq[0] + WINDOW` (fake clock
+   as `app.ratelimit.time`) and the client again sends 3 requests,
    **then** one more line (2 in total); a second client over the limit gets
    its own line → `test_v5_0_0_16_3_3_rate_limit_is_logged_once_per_period`
 6. **Given** `ratelimit_webhook_per_min=0`, **when** one client sends 3
@@ -404,9 +433,9 @@ criteria check the listed `key=value` parts with `in`, not the whole message.
     **then** `body-secret-1` is not in any `app*` record
     → part of `test_v5_0_0_16_2_5_no_secret_in_any_app_record_at_debug`
 15. **Given** Basic user `"x\r\nINFO app.security event=auth.login_success"`
-    and `"evil\x1b[2J\t "`, **when** `_check_basic` rejects it, **then**
+    and `"evil\x1b[2J\t\u2028"`, **when** `_check_basic` rejects it, **then**
     one record whose `getMessage()` contains no `\r`, `\n`, `\x1b`, `\t`,
-    ` `, and contains the escaped form (`\\x1b`, `\\t`, `\\u2028`)
+    U+2028, and contains the escaped form (`\\x1b`, `\\t`, `\\u2028`)
     → `test_v5_0_0_16_4_1_user_name_cannot_forge_log_lines` (call
     `_check_basic` directly; HTTP clients refuse CR/LF in headers)
 16. **Given** a proxy uid header `"alice\tevent=auth.login_success"` from an
@@ -440,12 +469,17 @@ criteria check the listed `key=value` parts with `in`, not the whole message.
     → `test_v5_0_0_16_3_3_basic_limit_is_logged_once_per_period`
 
 Criteria 18–20 run through `TestClient` with an OAuth session, the way
-`tests/test_authz.py` drives real route bodies.
+`tests/test_authz.py` drives real route bodies, but with the real guards:
+`tests/test_authz.py` replaces `require_user` by a dependency override, which
+would skip the `require_admin` check criterion 18 tests. The test app is
+imported in Basic mode without `SessionMiddleware`, so the `TestClient` wraps
+`app.main.app` in an ASGI function that sets `scope["session"] = {"uid": <id>}`;
+OAuth is switched on with `override_settings(oauth_enabled_providers=("github",))`.
 
 Checklist for the PR that implements this RFC:
 
-- [ ] Acceptance criteria above are covered by tests
-- [ ] RFC 0012 is merged first
+- [x] Acceptance criteria above are covered by tests
+- [x] RFC 0012 is merged first
 
 ## 7. Test plan
 
@@ -454,8 +488,9 @@ providers are faked the way `tests/test_oauth_flow.py` does
 (`_patch_client`, `_fake_request`, `_enable_oauth`); proxy mode the way
 `tests/test_proxy_auth.py` does (`proxy_on`, `_req`); route-level authorization
 the way `tests/test_authz.py` does. Tests that import `_for_log` use the moved
-name. The fake requests `_fake_request()` in `tests/test_oauth_flow.py` and
-`_req()` in `tests/test_proxy_auth.py` gain the attributes `log_event` reads
+name. The fake requests `_fake_request()` in `tests/test_oauth_flow.py`,
+`_req()` in `tests/test_proxy_auth.py`, `_req()` in `tests/test_authz.py` and
+`_req()` in `tests/test_auth_accounts.py` gain the attributes `log_event` reads
 (`headers={}` / `client=None` where missing, `scope={}`); production code does
 not guard against fakes. Existing tests that expect `HTTPException` with 403
 keep passing (`AccessDenied` is a subclass). Run `make lint` and `make test`
@@ -497,3 +532,5 @@ are RFC 0012's.
 |---|---|
 | 2026-12-07 | Created |
 | 2026-12-07 | Owner decisions: add `authz.denied`; proxy success on record change only; blocked refusal in `require_admin` logged; client address and Basic limit moved to RFC 0012, implemented first; open questions closed |
+| 2026-12-07 | Implemented. Corrections from the implementation: `first_denial` takes the lock itself, plus `basic_first_denial` (3.5); the `MAX_KEYS` eviction drops `_limited_until` entries (3.3); the first 401 branch of `_check_basic` and the Basic 429 condition (3.2); `fresh_limiter`, fake clocks, the fake requests of four test files, the OAuth session for criteria 18–20 (3.4, 6, 7); raw U+2028 in criterion 15 written as text |
+| 2026-12-07 | Owner decision: the goal is at most two lines per request; both lines of the two edge cases are kept. |

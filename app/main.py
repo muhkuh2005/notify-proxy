@@ -2,13 +2,14 @@ import logging
 import os
 import sqlite3
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, ratelimit
+from . import auth, ratelimit, security_log
 from .config import get_settings
 from .database import check_database, engine
 from .migrations import upgrade_to_head
@@ -43,6 +44,15 @@ if auth.oauth_enabled():
         same_site="lax",
         https_only=settings.base_url.startswith("https"),
     )
+
+
+@app.exception_handler(security_log.AccessDenied)
+async def _log_access_denied(request: Request, exc: security_log.AccessDenied):
+    """authz.denied (RFC 0011), then the default HTTPException answer."""
+    security_log.log_event(logging.WARNING, "authz.denied", request,
+                           reason=exc.reason, user_id=exc.user_id, user=exc.user)
+    return await http_exception_handler(request, exc)
+
 
 @app.get("/health")
 def health():
