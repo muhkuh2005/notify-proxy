@@ -36,6 +36,7 @@ def test_empty_env_gives_the_documented_defaults():
     assert s.ratelimit_enabled is True
     assert s.ratelimit_login_per_min == 10
     assert s.ratelimit_webhook_per_min == 120
+    assert s.trusted_proxies == ""
     assert dict(s.env) == {}
     assert not s.oauth_enabled and not s.login_enabled
     assert s.proxy_trusted_networks == ()
@@ -66,6 +67,7 @@ def test_empty_env_gives_the_documented_defaults():
     ("NOTIFY_RETRY_ATTEMPTS", "-3", "notify_retry_attempts", 1),
     ("RATELIMIT_LOGIN_PER_MIN", "2", "ratelimit_login_per_min", 2),
     ("RATELIMIT_WEBHOOK_PER_MIN", "7", "ratelimit_webhook_per_min", 7),
+    ("TRUSTED_PROXIES", "10.0.1.0/24", "trusted_proxies", "10.0.1.0/24"),
 ])
 def test_each_variable_is_parsed(var, value, attr, expected):
     assert getattr(Settings.from_env({var: value}), attr) == expected
@@ -138,6 +140,27 @@ def test_proxy_trusted_networks_parsed_or_empty():
     # Never trust a half-parsed list.
     bad = Settings.from_env({"PROXY_AUTH_TRUSTED_PROXIES": "10.0.0.0/8,bogus"})
     assert bad.proxy_trusted_networks == ()
+
+
+def test_trusted_proxies_setting_parsing():
+    default = [ipaddress.ip_network(n) for n in config.DEFAULT_TRUSTED_PROXIES.split(",")]
+    assert [str(n) for n in default] == [
+        "127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+    ]
+    # Unset and empty (compose passes `${TRUSTED_PROXIES:-}`) both mean the default.
+    assert list(Settings.from_env({}).trusted_proxy_networks) == default
+    assert list(Settings.from_env({"TRUSTED_PROXIES": ""}).trusted_proxy_networks) == default
+    assert list(Settings.from_env({"TRUSTED_PROXIES": " , "}).trusted_proxy_networks) == default
+    assert Settings.from_env({"TRUSTED_PROXIES": " None "}).trusted_proxy_networks == ()
+    assert Settings.from_env({"TRUSTED_PROXIES": "10.0.1.0/24, 2001:db8::1"}).trusted_proxy_networks == (
+        ipaddress.ip_network("10.0.1.0/24"), ipaddress.ip_network("2001:db8::1/128"),
+    )
+    Settings.from_env({"ADMIN_PASSWORD": "pw", "TRUSTED_PROXIES": "10.0.1.5"}).validate([])
+    # An invalid entry refuses boot in every auth mode, naming the variable.
+    for bad in ("10.0.0.0/33", "10.0.0.0/8,bogus", "none,10.0.0.1"):
+        s = Settings.from_env({"ADMIN_PASSWORD": "pw", "TRUSTED_PROXIES": bad})
+        with pytest.raises(ValueError, match=r"^TRUSTED_PROXIES: invalid address or network '"):
+            s.validate([])
 
 
 # ── Boot validation (formerly checked at app.main import) ───────────────────
