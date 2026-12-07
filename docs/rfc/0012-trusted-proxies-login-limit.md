@@ -6,7 +6,7 @@
 | Author | muhkuh2005 |
 | Created | 2026-12-07 |
 | Updated | 2026-12-07 |
-| Tracking issue | #NNN (created when the branch is pushed with the implementation) |
+| Tracking issue | #76 |
 
 > **Written for an implementing agent, not only for humans.**
 > Anything you leave implicit will be invented. Name real file paths, real type
