@@ -64,13 +64,13 @@ def _req(peer="10.1.2.3", headers=None):
 
 # ── Config parsing ──────────────────────────────────────────────────────────
 def test_parse_trusted_proxies():
-    nets = config.parse_trusted_proxies("10.0.0.0/8, 172.18.0.5 ,fd00::/8")
+    nets = config.parse_trusted_proxies("10.0.0.0/8, 172.18.0.5 ,fd00::/8", "X")
     assert [str(n) for n in nets] == ["10.0.0.0/8", "172.18.0.5/32", "fd00::/8"]
 
 
 def test_parse_trusted_proxies_rejects_garbage():
     with pytest.raises(ValueError, match="PROXY_AUTH_TRUSTED_PROXIES"):
-        config.parse_trusted_proxies("10.0.0.0/8,not-an-ip")
+        config.parse_trusted_proxies("10.0.0.0/8,not-an-ip", "PROXY_AUTH_TRUSTED_PROXIES")
 
 
 def test_invalid_trusted_proxies_trust_nothing():
@@ -79,7 +79,7 @@ def test_invalid_trusted_proxies_trust_nothing():
 
 
 def test_parse_trusted_proxies_empty():
-    assert config.parse_trusted_proxies("") == []
+    assert config.parse_trusted_proxies("", "X") == []
 
 
 # ── Header trust ────────────────────────────────────────────────────────────

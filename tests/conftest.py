@@ -54,3 +54,12 @@ def override_settings():
 
     yield apply
     config.set_settings(original)
+
+
+@pytest.fixture
+def fresh_limiter(monkeypatch):
+    """An empty rate limiter (keys and sweep schedule) for one test."""
+    from app import ratelimit
+
+    monkeypatch.setattr(ratelimit, "_hits", {})
+    monkeypatch.setattr(ratelimit, "_next_sweep", 0.0)
