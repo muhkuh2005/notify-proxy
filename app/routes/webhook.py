@@ -561,10 +561,12 @@ async def _dispatch_in_background(project_id: int, payload: dict) -> None:
     """Send a webhook's notifications after the response has gone out.
 
     Runs as a background task. The routes close their request session when the
-    handler returns (``scope="function"``), so open a fresh one here and keep it
-    open while the send factories read bot and destination fields (also on
-    retries) and dead destinations get disabled. Nothing reports a failure here
-    any more, so log it.
+    handler returns (``scope="function"``), so open a fresh one here. Project,
+    destinations and bots are loaded eagerly and the connection goes back to
+    the pool before the sends: a hanging provider would otherwise hold it for
+    the whole retry cycle, and with the pool drained the next request blocks
+    the event loop. The session takes a connection again only to disable dead
+    destinations. Nothing reports a failure here any more, so log it.
     """
     db = SessionLocal()
     try:
@@ -577,6 +579,7 @@ async def _dispatch_in_background(project_id: int, payload: dict) -> None:
         if project is None:
             logger.warning("background dispatch: project %s no longer exists — dropped", project_id)
             return
+        db.close()  # release the connection; the loaded objects stay readable
         await _dispatch(project, payload, db)
     except Exception:
         logger.exception("background dispatch failed for project %s", project_id)

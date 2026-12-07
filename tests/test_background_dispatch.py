@@ -187,7 +187,10 @@ def test_background_dispatch_skips_a_project_deleted_before_it_ran(caplog):
     assert "project -1 no longer exists" in caplog.text
 
 
-def test_request_session_is_released_before_the_background_dispatch(db, monkeypatch):
+def test_no_database_connection_is_held_while_sending(db, monkeypatch):
+    """A hanging provider must not drain the connection pool: with every
+    connection checked out, the next request blocks the event loop on the
+    pool and the whole app stops answering, /health included."""
     p, _ = _ntfy_project(db, "pool")
     db.close()  # the fixture's own session must not count
     checked_out: list[int] = []
@@ -207,7 +210,7 @@ def test_request_session_is_released_before_the_background_dispatch(db, monkeypa
     baseline = engine.pool.checkedout()
     asyncio.run(scenario())
 
-    assert checked_out == [baseline + 1]  # only the background session
+    assert checked_out == [baseline]  # neither the request nor the background session
 
 
 def test_dispatch_logs_a_destination_that_errors_unexpectedly(db, monkeypatch, caplog):
