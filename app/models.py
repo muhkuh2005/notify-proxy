@@ -124,20 +124,24 @@ class Project(Base):
 
 
 class AuditLog(Base):
-    """Who did what, to which project. Never stores secrets — only the fact.
+    """Who changed what, to which object (RFC 0013). Written by `app.audit.record`.
 
-    Actor and project name are denormalised strings on purpose: the log has to
-    stay readable after the user or the project it refers to is deleted, so
-    neither column is a foreign key.
+    Never stores values, only the fact and the names of changed fields. Actor
+    and target names are denormalised strings and the ids are no foreign keys
+    on purpose: the log has to stay readable after the user or the object it
+    refers to is deleted.
     """
     __tablename__ = "audit_log"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
-    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)  # display name or "system"
+    actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # users.id; None: Basic admin, system
     action: Mapped[str] = mapped_column(String(64), nullable=False)
-    project_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    project_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False)  # action prefix: project, bot, ...
+    target_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    target_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)  # changed field names or sync counts
 
 
 class Destination(Base):
