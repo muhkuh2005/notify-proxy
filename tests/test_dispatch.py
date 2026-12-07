@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.database import SessionLocal, get_db
 from app.main import app
-from app.models import Bot, Destination, DestinationType, FilterMode, Project
+from app.models import AuditLog, Bot, Destination, DestinationType, FilterMode, Project
 from app.routes import webhook
 
 
@@ -38,6 +38,7 @@ def clean(db):
     db.query(Destination).delete()
     db.query(Bot).delete()
     db.query(Project).delete()
+    db.query(AuditLog).delete()
     db.commit()
 
 

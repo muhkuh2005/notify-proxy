@@ -20,7 +20,7 @@ from starlette.routing import Route
 from app import auth, ratelimit
 from app.database import SessionLocal, get_db
 from app.main import app as main_app
-from app.models import Bot, Destination, DestinationType, Project, User
+from app.models import AuditLog, Bot, Destination, DestinationType, Project, User
 from app.routes import auth as auth_routes
 from tests.test_oauth_flow import _enable_oauth, _fake_request, _FakeClient, _patch_client
 from tests.test_proxy_auth import _req as _proxy_req
@@ -62,7 +62,7 @@ def db():
 
     def clear():
         s.rollback()
-        for model in (Destination, Bot, Project, User):
+        for model in (Destination, Bot, Project, User, AuditLog):
             s.query(model).delete()
         s.commit()
 

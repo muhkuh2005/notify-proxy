@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from .. import auth, security_log
+from .. import audit, auth, security_log
 from ..config import get_settings
 from ..database import get_db
 from ..models import User
@@ -227,6 +227,7 @@ def _get_user(db: Session, user_id: int) -> User:
 def user_approve(user_id: int, db: Session = Depends(get_db), admin: User = Depends(auth.require_admin)):
     u = _get_user(db, user_id)
     u.status = "approved"
+    audit.record(db, admin, "user.approved", u.id, u.display)
     db.commit()
     return RedirectResponse(url="/admin/users", status_code=303)
 
@@ -237,6 +238,7 @@ def user_block(user_id: int, db: Session = Depends(get_db), admin: User = Depend
     if u.role == "admin" and _admin_count(db) <= 1:
         raise HTTPException(status_code=400, detail="Cannot block the last admin")
     u.status = "blocked"
+    audit.record(db, admin, "user.blocked", u.id, u.display)
     db.commit()
     return RedirectResponse(url="/admin/users", status_code=303)
 
@@ -246,6 +248,7 @@ def user_promote(user_id: int, db: Session = Depends(get_db), admin: User = Depe
     u = _get_user(db, user_id)
     u.role = "admin"
     u.status = "approved"
+    audit.record(db, admin, "user.promoted", u.id, u.display)
     db.commit()
     return RedirectResponse(url="/admin/users", status_code=303)
 
@@ -256,6 +259,7 @@ def user_demote(user_id: int, db: Session = Depends(get_db), admin: User = Depen
     if u.role == "admin" and _admin_count(db) <= 1:
         raise HTTPException(status_code=400, detail="Cannot demote the last admin")
     u.role = "user"
+    audit.record(db, admin, "user.demoted", u.id, u.display)
     db.commit()
     return RedirectResponse(url="/admin/users", status_code=303)
 
@@ -265,6 +269,7 @@ def user_delete(user_id: int, db: Session = Depends(get_db), admin: User = Depen
     u = _get_user(db, user_id)
     if u.role == "admin" and _admin_count(db) <= 1:
         raise HTTPException(status_code=400, detail="Cannot delete the last admin")
+    audit.record(db, admin, "user.deleted", u.id, u.display)
     db.delete(u)
     db.commit()
     return RedirectResponse(url="/admin/users", status_code=303)

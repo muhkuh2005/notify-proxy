@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Audit log — notify-proxy{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+
+{% if entries %}
+<table>
+  <thead>
+    <tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Fields</th></tr>
+  </thead>
+  <tbody>
+  {% for a in entries %}
+    <tr>
+      <td class="text-muted nowrap">{{ a.created_at.strftime("%Y-%m-%d %H:%M:%S UTC") }}</td>
+      <td>{{ a.actor }}{% if a.actor_id is not none %} <span class="hint">#{{ a.actor_id }}</span>{% endif %}</td>
+      <td><code>{{ a.action }}</code></td>
+      <td><span class="badge badge-muted">{{ a.target_type }}</span> {{ a.target_name or "" }}{% if a.target_id is not none %} <span class="hint">#{{ a.target_id }}</span>{% endif %}</td>
+      <td class="hint">{{ a.detail or "" }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No entries.</p>
+{% endif %}
+
+<div class="toolbar">
+  {% if page > 1 %}<a href="/admin/audit?page={{ page - 1 }}" class="btn-sm">← Newer</a>{% endif %}
+  {% if has_older %}<a href="/admin/audit?page={{ page + 1 }}" class="btn-sm">Older →</a>{% endif %}
+</div>
+{% endblock %}
