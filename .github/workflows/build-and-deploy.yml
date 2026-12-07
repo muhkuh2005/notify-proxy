@@ -87,7 +87,7 @@ jobs:
           docker buildx build \
             --platform linux/amd64 \
             --cache-from "type=gha,scope=notify-proxy" \
-            --cache-to "type=gha,scope=notify-proxy,mode=max" \
+            --cache-to "type=gha,scope=notify-proxy,mode=max,ignore-error=true" \
             --build-arg "SOURCE_COMMIT=${SHA}" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --metadata-file "${METADATA_FILE}" \
