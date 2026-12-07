@@ -37,7 +37,8 @@ def oauth_on(override_settings):
 
 
 def _req(session: dict):
-    return SimpleNamespace(session=session)
+    # No peer, headers or matched route (read by security_log.log_event).
+    return SimpleNamespace(session=session, client=None, headers={}, scope={})
 
 
 def _mk_user(db, role="user", status="approved", sub="s") -> User:

@@ -59,6 +59,7 @@ def _req(peer="10.1.2.3", headers=None):
     return types.SimpleNamespace(
         client=types.SimpleNamespace(host=peer) if peer else None,
         headers=headers if headers is not None else dict(HEADERS),
+        scope={},  # no matched route (read by security_log.log_event)
     )
 
 
