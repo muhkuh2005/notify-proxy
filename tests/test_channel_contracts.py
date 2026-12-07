@@ -9,6 +9,7 @@ the email message handed to smtplib.
 import json
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -206,6 +207,13 @@ def project(db):
 def _post(project, name: str, *, coolify: bool) -> dict:
     """Post fixture ``name`` to the real endpoint; return the captured bodies."""
     payload = _load(name)
+    dispatched = []
+    real_dispatch = webhook._dispatch
+
+    async def spy(*args, **kwargs):
+        dispatched.append(await real_dispatch(*args, **kwargs))
+        return dispatched[-1]
+
     url = f"/webhook/coolify/{COOLIFY_TOKEN}" if coolify else f"/webhook/{project.token}"
     with respx.mock(assert_all_called=True) as mock:
         routes = {
@@ -215,9 +223,14 @@ def _post(project, name: str, *, coolify: bool) -> dict:
             "slack": mock.post(SLACK_URL).mock(return_value=httpx.Response(200, text="ok")),
             "discord": mock.post(DISCORD_URL).mock(return_value=httpx.Response(204)),
         }
-        resp = TestClient(app).post(url, json=payload)
+        # TestClient runs the background dispatch before post() returns, so the
+        # spy holds _dispatch's per-destination results by then.
+        with patch.object(webhook, "_dispatch", spy):
+            resp = TestClient(app).post(url, json=payload)
     assert resp.status_code == 200, resp.text
-    results = resp.json()["results"]
+    assert resp.json()["queued"] is True, resp.text
+    assert len(dispatched) == 1
+    results = dispatched[0]
     assert len(results) == 6 and all(r["ok"] for r in results), results
     captured = {}
     for channel, route in routes.items():

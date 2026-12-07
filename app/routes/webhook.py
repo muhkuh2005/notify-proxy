@@ -6,11 +6,11 @@ import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import get_settings
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..models import Destination, DestinationType, FilterMode, Project
 from ..notifiers import telegram, ntfy, mattermost, slack, discord
 from ..notifiers import email as email_notifier
@@ -344,21 +344,17 @@ async def _read_json_object(request: Request) -> dict:
 
 
 @router.post("/webhook/{token}")
-async def receive_webhook(token: str, request: Request, db: Session = Depends(get_db)):
-    project = (
-        db.query(Project)
-        .options(selectinload(Project.destinations).selectinload(Destination.bot))
-        .filter(Project.token == token)
-        .first()
-    )
+async def receive_webhook(token: str, request: Request, background_tasks: BackgroundTasks,
+                          db: Session = Depends(get_db, scope="function")):
+    project = db.query(Project).filter(Project.token == token).first()
     if not project:
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)
 
     logger.info("webhook project=%s payload_keys=%s", project.name, list(payload.keys()))
-    results = await _dispatch(project, payload, db)
-    return {"project": project.name, "results": results}
+    background_tasks.add_task(_dispatch_in_background, project.id, payload)
+    return {"project": project.name, "queued": True}
 
 
 def _strip_html(text: str) -> str:
@@ -561,8 +557,43 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
     return [r for r in results if not r.get("skipped")]
 
 
+async def _dispatch_in_background(project_id: int, payload: dict) -> None:
+    """Send a webhook's notifications after the response has gone out.
+
+    Runs as a background task. The routes close their request session when the
+    handler returns (``scope="function"``), so open a fresh one here. Project,
+    destinations and bots are loaded eagerly and the connection goes back to
+    the pool before the sends: a hanging provider would otherwise hold it for
+    the whole retry cycle, and with the pool drained the next request blocks
+    the event loop. The session takes a connection again only to disable dead
+    destinations. Nothing reports a failure here any more, so log it.
+    """
+    db = SessionLocal()
+    try:
+        project = (
+            db.query(Project)
+            .options(selectinload(Project.destinations).selectinload(Destination.bot))
+            .filter(Project.id == project_id)
+            .first()
+        )
+        if project is None:
+            logger.warning("background dispatch: project %s no longer exists — dropped", project_id)
+            return
+        db.close()  # release the connection; the loaded objects stay readable
+        await _dispatch(project, payload, db)
+    except Exception:
+        logger.exception("background dispatch failed for project %s", project_id)
+        try:
+            db.rollback()
+        except Exception:
+            logger.exception("background dispatch: rollback failed for project %s", project_id)
+    finally:
+        db.close()
+
+
 @router.post("/webhook/coolify/{token}")
-async def receive_coolify_webhook(token: str, request: Request, db: Session = Depends(get_db)):
+async def receive_coolify_webhook(token: str, request: Request, background_tasks: BackgroundTasks,
+                                  db: Session = Depends(get_db, scope="function")):
     # Require a configured incoming token. Without one, this central endpoint
     # would accept any token and act as an open relay for anyone who knows the URL.
     # Constant-time compare on bytes: str compare_digest rejects non-ASCII input.
@@ -591,23 +622,22 @@ async def receive_coolify_webhook(token: str, request: Request, db: Session = De
 
     # Route by application UUID first
     project = None
-    _eager = selectinload(Project.destinations).selectinload(Destination.bot)
     if app_uuid:
-        project = db.query(Project).options(_eager).filter(Project.coolify_uuid == app_uuid).first()
+        project = db.query(Project).filter(Project.coolify_uuid == app_uuid).first()
     # Fallback: match by app name
     if not project and app_name:
-        project = db.query(Project).options(_eager).filter(Project.name == app_name).first()
+        project = db.query(Project).filter(Project.name == app_name).first()
     # Server events: route by server_uuid
     if not project and server_uuid and not app_uuid:
-        project = db.query(Project).options(_eager).filter(Project.coolify_server_uuid == server_uuid).first()
+        project = db.query(Project).filter(Project.coolify_server_uuid == server_uuid).first()
 
     if not project:
-        project = db.query(Project).options(_eager).filter(Project.is_default == True).first()  # noqa: E712
+        project = db.query(Project).filter(Project.is_default == True).first()  # noqa: E712
         if project:
             logger.info("coolify webhook: no match for uuid=%s name=%s — using default project %s", app_uuid, app_name, project.name)
         else:
             logger.warning("coolify webhook: no project for uuid=%s name=%s, no default set — dropped", app_uuid, app_name)
             return {"routed": False, "reason": "no matching project and no default configured"}
 
-    results = await _dispatch(project, payload, db)
-    return {"routed": True, "project": project.name, "results": results}
+    background_tasks.add_task(_dispatch_in_background, project.id, payload)
+    return {"routed": True, "project": project.name, "queued": True}
