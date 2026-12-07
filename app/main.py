@@ -23,6 +23,9 @@ logging.basicConfig(
     level=settings.log_level,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
+# httpx logs every request URL at INFO; Telegram/Slack/Discord URLs embed secrets.
+for name in ("httpx", "httpcore"):
+    logging.getLogger(name).setLevel(logging.WARNING)
 
 
 # uvicorn access-log records carry (client, method, path, http_version, status).
