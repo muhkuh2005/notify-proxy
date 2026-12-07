@@ -153,7 +153,7 @@ with `name` in `detail`) it is the new name.
 | 24 | `POST /admin/bots/{bot_id}` | `bot.updated` | bot (new name) | changed fields, e.g. `name,smtp_password` |
 | 25 | `POST /admin/bots/{bot_id}/visibility` | `bot.updated` | bot | `visibility` |
 | 26 | `POST /admin/bots/{bot_id}/delete` | `bot.deleted` | bot | — |
-| 27 | `POST /admin/destinations/{dest_id}/verify-poll` | on a found code: `destination.verified`, then `destination.tested` when the bot sends a test; no row when the code is not found (nothing changes) | destination | `telegram_chat_id,enabled` |
+| 27 | `POST /admin/destinations/{dest_id}/verify-poll` | on a found code: `destination.verified`, then `destination.tested` when the bot sends a test; no row when the code is not found (nothing changes) | destination | `enabled,telegram_chat_id` (mapper order) |
 
 Rows 8–10, 15, 16, 25: when the submitted value equals the stored one the row
 is still written, with `detail` NULL (the admin did save). A request that fails
@@ -217,7 +217,10 @@ field names (owner decision 4's "column for the changed field names") and, for
 **Migration** `app/migrations/versions/0003_audit_log_targets.py`
 (`down_revision = "0002_project_coolify_unique"`):
 
-- upgrade:
+- upgrade (nothing to do when `audit_log` already has `target_type`: a
+  database built by `Base.metadata.create_all` from these models and adopted
+  by `0001_baseline`, see `tests/test_migrations.py:test_create_all_database_is_adopted`;
+  `0001` and `0002` tolerate that shape the same way):
   1. `batch_alter_table("audit_log")`: add `actor_id` Integer NULL,
      `target_type` String(32) NULL, `target_id` Integer NULL, `target_name`
      Text NULL, `detail` Text NULL.
@@ -359,7 +362,7 @@ of `tests/test_security_log.py` with
    other user's bot 403), **then** no row → `test_failed_request_writes_no_row`
 5. **Given** a Telegram destination, **when** `verify-poll` finds no code,
    **then** no row; **when** it finds the code, **then** `destination.verified`
-   with `detail == "telegram_chat_id,enabled"` and `destination.tested` →
+   with `detail == "enabled,telegram_chat_id"` and `destination.tested` →
    `test_verify_poll_records_only_a_found_code`
 6. **Given** Coolify returns 2 new applications, 1 known by name and 1 linked
    server, **when** `POST /admin/sync-coolify`, **then** exactly one row
