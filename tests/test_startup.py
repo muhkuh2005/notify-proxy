@@ -162,6 +162,55 @@ def test_oauth_provider_without_client_id_is_skipped_and_tenant_defaults(tmp_pat
     assert "GITHUB 404 None None None None\n" in out
 
 
+
+def test_v5_0_0_8_3_2_admin_blocked_during_live_session_is_refused_on_next_request(tmp_path):
+    # Real OAuth login with a session cookie; the block lands in the database
+    # while the session lives and must apply to the very next admin request.
+    script = """
+        from urllib.parse import parse_qs, urlsplit
+
+        import httpx
+        import respx
+        from fastapi.testclient import TestClient
+
+        mock = respx.mock(assert_all_called=False)
+        mock.start()
+        mock.post("https://github.com/login/oauth/access_token").mock(
+            return_value=httpx.Response(200, json={"access_token": "gh-token", "token_type": "bearer"}))
+        mock.get("https://api.github.com/user").mock(return_value=httpx.Response(
+            200, json={"id": 4242, "login": "octocat", "email": "octo@example.com"}))
+
+        from app.database import SessionLocal
+        from app.main import app
+        from app.models import User
+
+        c = TestClient(app, base_url="https://testserver")
+        r = c.get("/auth/github/login", follow_redirects=False)
+        state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+        r = c.get("/auth/github/callback", params={"code": "c0de", "state": state}, follow_redirects=False)
+        print("LOGIN", r.status_code, r.headers.get("location"))
+        print("BEFORE", c.get("/admin/users").status_code, c.get("/admin/settings").status_code)
+
+        with SessionLocal() as db:
+            db.query(User).filter(User.provider_sub == "4242").update({"status": "blocked"})
+            db.commit()
+        for path in ("/admin/users", "/admin/settings"):
+            r = c.get(path, follow_redirects=False)
+            detail = r.json().get("detail") if r.headers["content-type"] == "application/json" else "-"
+            print("AFTER", path, r.status_code, detail)
+    """
+    result = _run_child(
+        tmp_path, script,
+        OAUTH_ENABLED_PROVIDERS="github", GITHUB_CLIENT_ID="gh-id", GITHUB_CLIENT_SECRET="gh-secret",
+        SESSION_SECRET="s" * 48, BASE_URL="https://notify.example.test",
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "LOGIN 303 /admin\n" in out, result.stderr
+    assert "BEFORE 200 200\n" in out
+    assert "AFTER /admin/users 403 Account blocked\n" in out
+    assert "AFTER /admin/settings 403 Account blocked\n" in out
+
 def test_startup_migrates_legacy_projects_table(tmp_path):
     # A database from an early release: `projects` without the later columns.
     db_file = tmp_path / "child.db"
