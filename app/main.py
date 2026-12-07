@@ -27,27 +27,6 @@ logging.basicConfig(
 for name in ("httpx", "httpcore"):
     logging.getLogger(name).setLevel(logging.WARNING)
 
-
-# uvicorn access-log records carry (client, method, path, http_version, status).
-_ACCESS_LOG_PATH_ARG = 2
-_ACCESS_LOG_STATUS_ARG = 4
-
-
-class _SuppressHealthAccessLog(logging.Filter):
-    """Drop uvicorn access-log lines for successful /health probes (Coolify
-    hits it every few seconds and drowns out real requests). Failed probes
-    stay in the log."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) > _ACCESS_LOG_STATUS_ARG:
-            healthy = args[_ACCESS_LOG_STATUS_ARG] == status.HTTP_200_OK
-            return not (str(args[_ACCESS_LOG_PATH_ARG]) == "/health" and healthy)
-        return True
-
-
-logging.getLogger("uvicorn.access").addFilter(_SuppressHealthAccessLog())
-
 # Refuse to boot with an unsafe or incomplete auth configuration.
 settings.validate(auth.available_providers())
 
