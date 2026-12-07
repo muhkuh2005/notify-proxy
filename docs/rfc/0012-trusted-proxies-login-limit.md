@@ -16,7 +16,8 @@
 
 > **Handling.** This document describes a weakness that is not fixed yet in a
 > public repo. It stays on the local branch `feat/trusted-proxies-login-limit`
-> and is pushed together with the implementation (owner decision, 2026-12-07).
+> and is pushed together with the implementation in one PR, without a GitHub
+> security advisory (owner decision, 2026-12-07; see 8 and 9).
 
 ## 1. Context and scope
 
@@ -152,7 +153,7 @@ others. The default still closes problem 1 for any peer with a public address
 (direct exposure). Its ceiling: a peer with a private address (another
 container on a shared Docker network, a LAN host when the port is published)
 can still choose its key; operators who want that closed set the proxy's exact
-address or subnet. See open question 1.
+address or subnet. Owner decision, see 9.1.
 
 **`app/client_address.py`** (new; imports only `ipaddress`, `logging`, `app.config`)
 
@@ -309,8 +310,8 @@ swept with them.
 - **Empty default (trust no proxy).** Safest, but silently turns every
   limit into a global one for every deployment behind a proxy until the
   operator acts; one attacker would lock all users out of login. Rejected in
-  favour of the private-range default plus the one-time warning; open
-  question 1.
+  favour of the private-range default plus the one-time warning (owner
+  decision, 9.1).
 - **Left-most entry from trusted peers only.** The left-most entry is the one
   the client wrote; behind a proxy that appends instead of replacing, the
   client still chooses it. Rejected for right-most untrusted.
@@ -445,6 +446,20 @@ changes. Not tested: real Traefik; concurrency of the lock (reviewed).
 
 Every merge to `main` deploys production (Coolify app on silvana).
 
+Order:
+
+1. The owner reads this local draft before implementation starts (status
+   `draft` → `accepted` in this file, on the local branch).
+2. Implementation on the same local branch, test first; `make lint`,
+   `make test` and `make smoke` pass locally.
+3. Only then push `feat/trusted-proxies-login-limit` and open one PR holding
+   this document and the implementation, plus its tracking issue. No GitHub
+   security advisory. The PR text describes the change, not how to abuse the
+   old behaviour. The owner merges the PR himself or releases it explicitly;
+   no agent merges it. Keep the time between push and merge short: the
+   weakness is readable from the PR until it is deployed.
+4. RFC 0011 is implemented after this PR is deployed.
+
 Before the deploy (optional, recommended): set `TRUSTED_PROXIES` in the
 Coolify environment to the subnet of the `coolify` network, so only that
 network is trusted instead of all private ranges. On silvana:
@@ -483,19 +498,21 @@ Rollback: revert the PR (the merge deploys the revert); remove
 
 ## 9. Open questions
 
-1. **Default of `TRUSTED_PROXIES`.** This RFC chooses the private ranges
-   (works without configuration behind a Docker proxy; private peers can still
-   choose their key). The alternative is an empty default with a mandatory
-   setting (strict; every proxied deployment shares one key until configured).
-   Owner.
-2. **Requests without credentials.** Not counted towards the Basic limit (a
-   browser's first request is always one). Counting them would also bound
-   unauthenticated scanning of `/admin*`. Owner.
-3. **Publication.** The weakness becomes public with the push. Fix PR only,
-   or a GitHub security advisory published with the release? Owner.
+None. Decided by the owner on 2026-12-07 (each as proposed in this RFC):
+
+1. **Default of `TRUSTED_PROXIES`:** loopback plus the private ranges
+   (`127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`).
+   An operator who wants it tighter sets the exact proxy address or subnet
+   (or `none`). An empty default with a mandatory setting was rejected (4).
+2. **Requests without credentials** do not count toward the failed-login
+   limit; only wrong credentials count (3.2, AC 17).
+3. **Publication:** document and implementation go out together in one PR
+   from `feat/trusted-proxies-login-limit`; no GitHub security advisory; the
+   owner merges that PR himself or releases it explicitly (8).
 
 ## 10. Changelog
 
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created (local branch only) |
+| 2026-12-07 | Owner decisions on the three open questions recorded (9); rollout order (8) |
