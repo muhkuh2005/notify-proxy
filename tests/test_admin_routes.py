@@ -8,9 +8,8 @@ CRITICAL PATTERN (see tests/test_authz.py): the `db` fixture overrides
 Without this, the test session and the request session deadlock SQLite
 ("database is locked"). Every test that touches the DB depends on `db`.
 """
-from fastapi.testclient import TestClient
-
 import pytest
+from fastapi.testclient import TestClient
 
 from app.database import SessionLocal, get_db
 from app.main import app
@@ -185,6 +184,12 @@ def test_project_set_filter_missing_404(client, db):
         follow_redirects=False,
     )
     assert r.status_code == 404
+
+
+def test_filter_mode_str_is_its_value():
+    # Templates and log lines render the enum via str(); it must be the raw value.
+    assert str(FilterMode.errors_only) == "errors_only"
+    assert f"{FilterMode.off}" == "off"
 
 
 # ── Projects: set-default / unset-default ───────────────────────────────────

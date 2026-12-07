@@ -1,11 +1,15 @@
 import asyncio
+import html
 import logging
-import os
+import re
+import secrets
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 
+from ..config import get_settings
 from ..database import SessionLocal, get_db
 from ..models import Destination, DestinationType, FilterMode, Project
 from ..notifiers import telegram, ntfy, mattermost, slack, discord
@@ -15,11 +19,52 @@ from ..services import coolify_sync
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-COOLIFY_INCOMING_TOKEN: str | None = os.environ.get("COOLIFY_INCOMING_TOKEN") or None
-
-
 _ERROR_STATUSES = {"failed", "failed-with-errors", "error", "cancelled", "cancelled-by-user"}
-_ERROR_WORDS = {"fail", "failed", "error", "critical", "crash", "down", "timeout"}
+_CANCELLED_STATUSES = {"cancelled", "cancelled-by-user"}
+_SUCCESS_STATUSES = {"success", "succeeded", "finished"}
+# Statuses that state an outcome on their own. Any other value (e.g. "errored",
+# 500) is not trusted and the remaining signals are consulted instead.
+_KNOWN_STATUSES = _ERROR_STATUSES | _SUCCESS_STATUSES | {"running", "in_progress"}
+# Outcome suffix of an event name (deployment_failed, BackupFinished, ...).
+_SUFFIX_STATUS = {
+    "success": "success", "succeeded": "success", "finished": "success",
+    "failed": "failed", "failure": "failed", "error": "failed",
+    "cancelled": "cancelled", "canceled": "cancelled",
+}
+# Events that carry no failure suffix (or even success=true) but always need
+# attention: they count as errors, so errors_only passes them and ntfy alarms.
+_ALERT_EVENTS = {"high_disk_usage"}
+_ALERT_SUFFIX = "warning"  # e.g. backup_success_with_s3_warning
+# Last-resort heuristics, matched on whole words only ("download" is not
+# "down", "failover" is not "fail"). Inflections are listed explicitly.
+_FAILURE_WORDS = r"fail|fails|failed|failing|failure|failures|error|errors|errored|erroring"
+_FAILURE_WORDS_RE = re.compile(rf"\b(?:{_FAILURE_WORDS})\b")
+_ERROR_WORDS_RE = re.compile(
+    rf"\b(?:{_FAILURE_WORDS}|critical|crash|crashed|crashes|crashing|"
+    r"down|timeout|timeouts|timed[ -]out)\b"
+)
+_SUCCESS_WORDS_RE = re.compile(
+    r"\b(?:success|successful|successfully|succeeded|(?:re)?deployed|finished)\b"
+)
+
+
+def _tokens(identifier: Any) -> list[str]:
+    """Split an event/type identifier (snake, kebab, dotted or camelCase) into
+    lower-case words, e.g. ``BackupFailed`` -> ``["backup", "failed"]``."""
+    return re.split(r"[\s_.\-]+", _camel_to_words(str(identifier or "")).lower().strip())
+
+
+def _event_names(payload: dict[str, Any], event_type: str = "") -> list[Any]:
+    return [name for name in (payload.get("event"), event_type or payload.get("type")) if name]
+
+
+def _suffix_status(names: list[Any]) -> str | None:
+    """Outcome encoded in the last word of the first event name that has one."""
+    for name in names:
+        status = _SUFFIX_STATUS.get(_tokens(name)[-1])
+        if status:
+            return status
+    return None
 
 
 def _derive_status(payload: dict[str, Any], event_type: str = "") -> str:
@@ -28,41 +73,71 @@ def _derive_status(payload: dict[str, Any], event_type: str = "") -> str:
     Coolify deployment webhooks carry NO ``status`` and NO ``type`` field.
     They expose ``event`` ("deployment_success" / "deployment_failed") plus a
     ``success`` bool. Older/other shapes may still send ``status``/``type``, so
-    fall through every known signal before giving up with "unknown".
+    fall through every known signal, then whole words in ``message``, before
+    giving up with the event name or "unknown".
     """
     explicit = payload.get("status")
     if explicit:
         return str(explicit)
 
     event = str(payload.get("event") or event_type or "")
-    low = event.lower()
-    if low.endswith(("_success", "_succeeded", "_finished")):
-        return "success"
-    if low.endswith(("_failed", "_failure", "_error")):
-        return "failed"
+    suffix = _suffix_status([event])
+    if suffix:
+        return suffix
 
     success = payload.get("success")
     if isinstance(success, bool):
         return "success" if success else "failed"
 
-    message = str(payload.get("message", "")).lower()
-    if any(w in message for w in ("success", "succeeded", "deployed", "finished")):
+    message = str(payload.get("message") or "").lower()
+    if _SUCCESS_WORDS_RE.search(message):
         return "success"
-    if any(w in message for w in ("fail", "error")):
+    if _FAILURE_WORDS_RE.search(message):
         return "failed"
 
     return event or "unknown"
 
 
+def _is_alert_event(payload: dict[str, Any]) -> bool:
+    for name in _event_names(payload):
+        tokens = _tokens(name)
+        if "_".join(tokens) in _ALERT_EVENTS or tokens[-1] == _ALERT_SUFFIX:
+            return True
+    return False
+
+
+def _error_signal(payload: dict[str, Any]) -> bool | None:
+    """Error verdict from an explicit signal, or None when there is none.
+
+    Order: alert event, a known ``status``, an outcome suffix on ``event`` or
+    ``type``, the ``success`` bool. ``message`` text is never consulted here.
+    """
+    if _is_alert_event(payload):
+        return True
+    status = str(payload.get("status") or "").lower()
+    if status in _KNOWN_STATUSES:
+        return status in _ERROR_STATUSES
+    suffix = _suffix_status(_event_names(payload))
+    if suffix:
+        return suffix in _ERROR_STATUSES
+    success = payload.get("success")
+    if isinstance(success, bool):
+        return not success
+    return None
+
+
 def _is_error(payload: dict[str, Any]) -> bool:
-    if _derive_status(payload).lower() in _ERROR_STATUSES:
-        return True
-    if str(payload.get("status", "")).lower() in _ERROR_STATUSES:
-        return True
-    event_type = str(payload.get("type") or payload.get("event") or "").lower()
-    message = str(payload.get("message", "")).lower()
-    combined = f"{event_type} {message}"
-    return any(w in combined for w in _ERROR_WORDS)
+    """True when the payload reports a failure or an event needing attention.
+
+    An explicit signal (see :func:`_error_signal`) decides on its own; whole
+    words in ``status``/``event``/``type``/``message`` are only the fallback.
+    """
+    signal = _error_signal(payload)
+    if signal is not None:
+        return signal
+    words = [" ".join(_tokens(name)) for name in _event_names(payload)]
+    text = " ".join([str(payload.get("status") or ""), *words, str(payload.get("message") or "")])
+    return bool(_ERROR_WORDS_RE.search(text.lower()))
 
 
 # Event categories that can be filtered. Anything unclassified ("other") is
@@ -96,17 +171,19 @@ def _classify(payload: dict[str, Any]) -> str:
 
 
 def _camel_to_words(s: str) -> str:
-    import re
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", s)
 
 
 _COMMIT_KEYS = ("commit_sha", "git_commit_sha", "commit", "sha", "revision", "version", "tag")
 
+# Hex-only values at least this long are treated as commit SHAs and shortened.
+_SHA_MIN_LEN = 12
+
 
 def _short_commit(value: str) -> str:
     """Shorten a long hex SHA to 8 chars; leave tags/versions untouched."""
     s = str(value).strip()
-    if len(s) >= 12 and all(c in "0123456789abcdefABCDEF" for c in s):
+    if len(s) >= _SHA_MIN_LEN and all(c in "0123456789abcdefABCDEF" for c in s):
         return s[:8]
     return s
 
@@ -146,14 +223,45 @@ async def _resolve_version(payload: dict[str, Any]) -> tuple[str, bool] | None:
     return None
 
 
-def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = None, fallback_name: str = "") -> tuple[str, str]:
+def _esc(value: Any) -> str:
+    """Escape a payload value for the HTML body Telegram parses (parse_mode=HTML)."""
+    return html.escape(str(value), quote=False)
+
+
+# Payload URLs that may become an <a href>: http(s) URLs, or a bare host
+# (optionally with port and path) that starts with an ASCII letter or digit.
+# Everything else (javascript:, data:, "<javascript:...>", leading spaces or
+# Unicode whitespace, ...) is shown as text. Matched against the raw value.
+_LINKABLE_URL = re.compile(
+    r"https?://[^\s<>]+|[a-z0-9][a-z0-9.-]*(?::\d+)?(?:/[^\s<>]*)?",
+    re.IGNORECASE,
+)
+
+
+def _link(url: Any) -> str:
+    """Render a payload URL as an escaped link, or as escaped text when it is
+    not a plain http(s) URL or bare host."""
+    text = str(url)
+    if not _LINKABLE_URL.fullmatch(text):
+        return _esc(text)
+    try:
+        urlsplit(text)
+    except ValueError:  # unparsable, e.g. "http://[::1"
+        return _esc(text)
+    return f'<a href="{html.escape(text, quote=True)}">{_esc(text)}</a>'
+
+
+def _format_message(
+    payload: dict[str, Any], version: tuple[str, bool] | None = None, fallback_name: str = "",
+) -> tuple[str, str]:
     """Return (title, body) from a Coolify webhook payload.
 
     ``version`` is an already-resolved ``(text, is_commit)`` pair (see
     :func:`_resolve_version`); when present it is added as a body line labelled
     "Commit" or "Version".
     """
-    logger.debug("payload keys: %s | full: %s", list(payload.keys()), payload)
+    # Keys only: payload values are third-party data (URLs may embed tokens).
+    logger.debug("payload keys: %s", list(payload.keys()))
 
     event_type = payload.get("type", "")
     message = payload.get("message", "")
@@ -169,18 +277,22 @@ def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = 
         url = payload.get("url", "")
         event_label = _camel_to_words(event_type) if event_type else message or "Server event"
 
-        succeeded = any(w in event_label.lower() for w in ("success", "succeeded", "finished"))
-        failed = any(w in event_label.lower() for w in ("fail", "error"))
-        emoji = "✅" if succeeded else ("❌" if failed else "ℹ️")
+        status = _derive_status(payload, event_type).lower()
+        if _is_error(payload):
+            emoji = "⚠️" if _is_alert_event(payload) or status in _CANCELLED_STATUSES else "❌"
+        elif status in _SUCCESS_STATUSES:
+            emoji = "✅"
+        else:
+            emoji = "ℹ️"
 
         title = f"{emoji} {server}: {event_label}"
-        parts = [f"<b>{server}</b>  {emoji}"]
+        parts = [f"<b>{_esc(server)}</b>  {emoji}"]
         if event_label and event_label != message:
-            parts.append(f"<code>{event_label}</code>")
+            parts.append(f"<code>{_esc(event_label)}</code>")
         if url:
-            parts.append(f'<a href="{url}">{url}</a>')
+            parts.append(_link(url))
         if message:
-            parts.append(f"\n{message}")
+            parts.append(f"\n{_esc(message)}")
         return title, "\n".join(parts)
 
     # Application-level events.
@@ -208,16 +320,16 @@ def _format_message(payload: dict[str, Any], version: tuple[str, bool] | None = 
 
     display_name = f"{project} — {app_name}" if project else app_name
     title = f"{status_emoji} {display_name}: {status}"
-    parts = [f"<b>{display_name}</b>  {status_emoji} <code>{status}</code>"]
+    parts = [f"<b>{_esc(display_name)}</b>  {status_emoji} <code>{_esc(status)}</code>"]
     if version:
         text, is_commit = version
-        parts.append(f"{'Commit' if is_commit else 'Version'}: <code>{text}</code>")
+        parts.append(f"{'Commit' if is_commit else 'Version'}: <code>{_esc(text)}</code>")
     if env:
-        parts.append(f"Env: {env}")
+        parts.append(f"Env: {_esc(env)}")
     if app_url:
-        parts.append(f'URL: <a href="{app_url}">{app_url}</a>')
+        parts.append(f"URL: {_link(app_url)}")
     if message:
-        parts.append(f"\n{message}")
+        parts.append(f"\n{_esc(message)}")
 
     return title, "\n".join(parts)
 
@@ -246,22 +358,53 @@ async def receive_webhook(token: str, request: Request, background_tasks: Backgr
 
 
 def _strip_html(text: str) -> str:
-    import re
+    """Convert the internal HTML body to plain text (e-mail, legacy ntfy).
+
+    Tags are removed first; only then are entities turned back into the
+    original characters, so an escaped ``&lt;b&gt;`` is shown, not stripped.
+    """
     text = text.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", "")
     text = re.sub(r'<a href="[^"]*">([^<]*)</a>', r"\1", text)
-    return re.sub(r"<[^>]+>", "", text)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 def _to_markdown(text: str) -> str:
-    """Convert the internal HTML-ish body to Markdown (for Mattermost)."""
-    import re
+    """Convert the internal HTML body to Markdown (ntfy, Mattermost, Discord; Slack via _to_slack)."""
     text = text.replace("<b>", "**").replace("</b>", "**")
     text = text.replace("<code>", "`").replace("</code>", "`")
     text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"[\2](\1)", text)
-    return re.sub(r"<[^>]+>", "", text)
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
-_RETRY_ATTEMPTS = max(1, int(os.environ.get("NOTIFY_RETRY_ATTEMPTS", "3")))
+def _to_slack(text: str) -> str:
+    """Convert the internal HTML body to Slack mrkdwn.
+
+    Slack renders ``*bold*`` and ``<url|text>``; it shows Markdown's ``**x**``
+    and ``[x](url)`` literally. Payload values in the body are already
+    HTML-escaped, and ``&amp;``/``&lt;``/``&gt;`` is exactly the escaping Slack
+    requires, so they stay escaped: a payload ``<!channel>``, ``<@U…>`` or
+    ``<#C…>`` is shown as text, never parsed as a mention. Links become
+    placeholders while the tags are converted, so the generated ``<url|text>``
+    is not escaped again. Only plain http(s) URLs become links; anything else
+    is sent as its (escaped) label.
+    """
+    links: list[str] = []
+
+    def _slack_link(m: re.Match) -> str:
+        url, label = html.unescape(m.group(1)), m.group(2)
+        if re.fullmatch(r"https?://[^\s|<>]+", url, re.IGNORECASE):
+            # The label is escaped already; ">" covers a body built by hand.
+            links.append(f"<{html.escape(url, quote=False)}|{label.replace('>', '&gt;')}>")
+        else:
+            links.append(label)
+        return f"\x00{len(links) - 1}\x00"
+
+    # NUL from a payload value must not be read as a placeholder.
+    text = re.sub(r'<a href="([^"]*)">([^<]*)</a>', _slack_link, text.replace("\x00", ""))
+    text = text.replace("<b>", "*").replace("</b>", "*")
+    text = text.replace("<code>", "`").replace("</code>", "`")
+    text = re.sub(r"<[^>]+>", "", text)
+    return re.sub(r"\x00(\d+)\x00", lambda m: links[int(m.group(1))], text)
 
 
 class PermanentSendError(Exception):
@@ -294,23 +437,24 @@ def _telegram_factory(bot_token: str, chat_id: str, body: str):
 
 
 async def _retry_send(label: str, factory) -> bool:
-    """Call an async send factory up to _RETRY_ATTEMPTS times with exponential
+    """Call an async send factory up to NOTIFY_RETRY_ATTEMPTS times with exponential
     backoff. On exhaustion, log an ERROR so dropped notifications are findable.
     PermanentSendError is never retried — it propagates to the caller."""
-    for attempt in range(1, _RETRY_ATTEMPTS + 1):
+    attempts = get_settings().notify_retry_attempts
+    for attempt in range(1, attempts + 1):
         try:
             if await factory():
                 if attempt > 1:
-                    logger.info("notify recovered on attempt %d/%d: %s", attempt, _RETRY_ATTEMPTS, label)
+                    logger.info("notify recovered on attempt %d/%d: %s", attempt, attempts, label)
                 return True
-            logger.warning("notify attempt %d/%d failed: %s", attempt, _RETRY_ATTEMPTS, label)
+            logger.warning("notify attempt %d/%d failed: %s", attempt, attempts, label)
         except PermanentSendError:
             raise
         except Exception as exc:
-            logger.warning("notify attempt %d/%d errored (%s): %s", attempt, _RETRY_ATTEMPTS, exc, label)
-        if attempt < _RETRY_ATTEMPTS:
+            logger.warning("notify attempt %d/%d errored (%s): %s", attempt, attempts, exc, label)
+        if attempt < attempts:
             await asyncio.sleep(min(2 ** (attempt - 1), 10))
-    logger.error("notify DROPPED after %d attempts: %s", _RETRY_ATTEMPTS, label)
+    logger.error("notify DROPPED after %d attempts: %s", attempts, label)
     return False
 
 
@@ -362,7 +506,7 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
                 )
         elif bot and dest.type == DestinationType.slack:
             if bot.slack_url:
-                factory = lambda: slack.send(bot.slack_url, _to_markdown(body))
+                factory = lambda: slack.send(bot.slack_url, _to_slack(body))
         elif bot and dest.type == DestinationType.discord:
             if bot.discord_url:
                 factory = lambda: discord.send(bot.discord_url, _to_markdown(body))
@@ -394,11 +538,15 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
 
     active = [dest for dest in project.destinations if dest.enabled]
     all_results = await asyncio.gather(*[_send_dest(d) for d in active], return_exceptions=True)
+    results = []
+    # gather preserves input order, so each result lines up with its destination.
     for dest, r in zip(active, all_results):
         if isinstance(r, BaseException):
-            logger.error("project=%s dest=%s type=%s — send crashed, dropped",
+            logger.error("project=%s dest=%s type=%s — send raised, not delivered",
                          project.name, dest.id, dest.type, exc_info=r)
-    results = [r for r in all_results if isinstance(r, dict)]
+            # Never expose exception details in the webhook response.
+            r = {"dest_id": dest.id, "type": dest.type, "ok": False, "error": "internal"}
+        results.append(r)
 
     dead = [r["dest_id"] for r in results if r.get("disable")]
     if dead:
@@ -445,7 +593,12 @@ async def receive_coolify_webhook(token: str, request: Request, background_tasks
                                   db: Session = Depends(get_db, scope="function")):
     # Require a configured incoming token. Without one, this central endpoint
     # would accept any token and act as an open relay for anyone who knows the URL.
-    if not COOLIFY_INCOMING_TOKEN or token != COOLIFY_INCOMING_TOKEN:
+    # Constant-time compare on bytes: str compare_digest rejects non-ASCII input.
+    # surrogateescape keeps undecodable bytes from the environment comparable.
+    incoming_token = get_settings().coolify_incoming_token
+    if not incoming_token or not secrets.compare_digest(
+            token.encode("utf-8", "surrogateescape"),
+            incoming_token.encode("utf-8", "surrogateescape")):
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)

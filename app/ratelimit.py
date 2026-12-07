@@ -4,22 +4,21 @@ Per-process and per-IP — adequate for a single-instance deployment. Applied to
 login/OAuth and webhook paths to blunt brute-force and spam. Disable or tune via
 env (RATELIMIT_ENABLED, RATELIMIT_LOGIN_PER_MIN, RATELIMIT_WEBHOOK_PER_MIN).
 """
-import os
 import time
 from collections import defaultdict, deque
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from .config import get_settings
+
 WINDOW = 60.0
-LOGIN_LIMIT = int(os.environ.get("RATELIMIT_LOGIN_PER_MIN", "10"))
-WEBHOOK_LIMIT = int(os.environ.get("RATELIMIT_WEBHOOK_PER_MIN", "120"))
 
 _hits: dict[str, deque] = defaultdict(deque)
 
 
 def enabled() -> bool:
-    return os.environ.get("RATELIMIT_ENABLED", "true").lower() not in ("false", "0", "no")
+    return get_settings().ratelimit_enabled
 
 
 def _client_ip(request) -> str:
@@ -44,9 +43,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
         if path == "/login" or path.startswith("/auth/"):
-            bucket, limit = "login", LOGIN_LIMIT
+            bucket, limit = "login", get_settings().ratelimit_login_per_min
         elif path.startswith("/webhook/"):
-            bucket, limit = "webhook", WEBHOOK_LIMIT
+            bucket, limit = "webhook", get_settings().ratelimit_webhook_per_min
         else:
             return await call_next(request)
 

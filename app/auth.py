@@ -21,10 +21,9 @@ and may view/use resources they own or that are marked `global`.
 """
 import ipaddress
 import logging
-import os
 import re
 import secrets as _secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -33,25 +32,16 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy.orm import Session
 
+from .config import env_flag, get_settings
 from .database import get_db
 from .models import User
 from .util import now_utc
 
 logger = logging.getLogger(__name__)
 
-ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-ENABLED_PROVIDERS = [p.strip().lower() for p in os.environ.get("OAUTH_ENABLED_PROVIDERS", "").split(",") if p.strip()]
-ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("OAUTH_ADMIN_EMAILS", "").split(",") if e.strip()}
-BASE_URL = os.environ.get("BASE_URL", "").rstrip("/")
-
-
-def _env_flag(env: Mapping[str, str], key: str) -> bool:
-    return env.get(key, "").strip().lower() in ("1", "true", "yes", "on")
-
 
 def oauth_enabled() -> bool:
-    return bool(ENABLED_PROVIDERS)
+    return get_settings().oauth_enabled
 
 
 # ── Provider configuration ──────────────────────────────────────────────────
@@ -140,11 +130,11 @@ def _provider_config(name: str, env: Mapping[str, str]) -> ProviderConfig | None
         client_id,
         env.get(prefix + "CLIENT_SECRET"),
         env.get(prefix + "SCOPE") or OIDC_DEFAULT_SCOPE,
-        trust_email=_env_flag(env, prefix + "TRUST_EMAIL"),
+        trust_email=env_flag(env, prefix + "TRUST_EMAIL"),
     )
 
 
-def build_provider_configs(enabled: list[str], env: Mapping[str, str]) -> dict[str, ProviderConfig]:
+def build_provider_configs(enabled: Sequence[str], env: Mapping[str, str]) -> dict[str, ProviderConfig]:
     """Configs for every enabled provider that has the env it needs."""
     # The warnings leave out the provider name: CodeQL classes the value of
     # OAUTH_ENABLED_PROVIDERS as a credential (py/clear-text-logging-sensitive-data).
@@ -174,7 +164,8 @@ PROVIDERS: dict[str, ProviderConfig] = {}
 
 
 def _register_providers() -> None:
-    configs = build_provider_configs(ENABLED_PROVIDERS, os.environ)
+    settings = get_settings()
+    configs = build_provider_configs(settings.oauth_enabled_providers, settings.env)
     PROVIDERS.clear()
     PROVIDERS.update(configs)
     for name, cfg in configs.items():
@@ -186,7 +177,7 @@ _register_providers()
 
 def available_providers() -> list[str]:
     """Providers that are both enabled and have credentials registered."""
-    return [p for p in ENABLED_PROVIDERS if oauth.create_client(p) is not None]
+    return [p for p in get_settings().oauth_enabled_providers if oauth.create_client(p) is not None]
 
 
 def provider_label(name: str) -> str:
@@ -200,44 +191,12 @@ def provider_trusts_email(name: str) -> bool:
 
 
 # ── Proxy (trusted header) configuration ────────────────────────────────────
-def parse_trusted_proxies(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    networks = []
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            networks.append(ipaddress.ip_network(part, strict=False))
-        except ValueError as exc:
-            raise ValueError(f"PROXY_AUTH_TRUSTED_PROXIES: invalid address or network {part!r}") from exc
-    return networks
-
-
-PROXY_AUTH_ENABLED = _env_flag(os.environ, "PROXY_AUTH_ENABLED")
-def _trusted_networks_or_none(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    """Parsed networks, or none at all if any entry is invalid.
-
-    main.py reports the error at boot; never trust a half-parsed list.
-    """
-    try:
-        return parse_trusted_proxies(raw)
-    except ValueError:
-        return []
-
-
-PROXY_TRUSTED_PROXIES_RAW = os.environ.get("PROXY_AUTH_TRUSTED_PROXIES", "")
-PROXY_TRUSTED_NETWORKS = _trusted_networks_or_none(PROXY_TRUSTED_PROXIES_RAW)
-PROXY_UID_HEADER = os.environ.get("PROXY_AUTH_UID_HEADER", "X-authentik-uid")
-PROXY_EMAIL_HEADER = os.environ.get("PROXY_AUTH_EMAIL_HEADER", "X-authentik-email")
-PROXY_NAME_HEADER = os.environ.get("PROXY_AUTH_NAME_HEADER", "X-authentik-name")
-PROXY_TRUST_EMAIL = _env_flag(os.environ, "PROXY_AUTH_TRUST_EMAIL")
-PROXY_LOGOUT_URL = os.environ.get("PROXY_AUTH_LOGOUT_URL", "")
 PROXY_PROVIDER = "proxy"
 PROXY_HEADER_MAX_LEN = 320
 
 
 def proxy_auth_enabled() -> bool:
-    return PROXY_AUTH_ENABLED
+    return get_settings().proxy_auth_enabled
 
 
 def login_enabled() -> bool:
@@ -258,11 +217,12 @@ def upsert_user(
     u = db.query(User).filter(User.provider == provider, User.provider_sub == sub).first()
     # The admin-email bootstrap is a privilege decision, so it must key off a
     # provider-*verified* email — never an unverified or attacker-supplied one.
-    is_admin_email = bool(email) and email_verified and email.lower() in ADMIN_EMAILS
+    admin_emails = get_settings().oauth_admin_emails
+    is_admin_email = bool(email) and email_verified and email.lower() in admin_emails
 
     if u is None:
         first_ever = db.query(User).count() == 0
-        make_admin = is_admin_email or (not ADMIN_EMAILS and first_ever)
+        make_admin = is_admin_email or (not admin_emails and first_ever)
         u = User(
             provider=provider,
             provider_sub=sub,
@@ -293,7 +253,10 @@ _basic = HTTPBasic(auto_error=False)
 
 def _basic_admin() -> User:
     """A transient (unsaved) admin user representing the Basic-auth operator."""
-    return User(id=None, provider="basic", provider_sub="admin", name=ADMIN_USER, role="admin", status="approved")
+    return User(
+        id=None, provider="basic", provider_sub="admin", name=get_settings().admin_user,
+        role="admin", status="approved",
+    )
 
 
 def _check_basic(credentials: HTTPBasicCredentials | None) -> User:
@@ -301,10 +264,11 @@ def _check_basic(credentials: HTTPBasicCredentials | None) -> User:
         status_code=status.HTTP_401_UNAUTHORIZED,
         headers={"WWW-Authenticate": 'Basic realm="notify-proxy admin"'},
     )
-    if credentials is None or not ADMIN_PASSWORD:
+    settings = get_settings()
+    if credentials is None or not settings.admin_password:
         raise unauthorized
-    ok_user = _secrets.compare_digest(credentials.username.encode(), ADMIN_USER.encode())
-    ok_pass = _secrets.compare_digest(credentials.password.encode(), ADMIN_PASSWORD.encode())
+    ok_user = _secrets.compare_digest(credentials.username.encode(), settings.admin_user.encode())
+    ok_pass = _secrets.compare_digest(credentials.password.encode(), settings.admin_password.encode())
     if not (ok_user and ok_pass):
         raise unauthorized
     return _basic_admin()
@@ -318,7 +282,7 @@ def _from_trusted_proxy(request: Request) -> bool:
         peer = ipaddress.ip_address(client.host)
     except ValueError:
         return False
-    return any(peer in net for net in PROXY_TRUSTED_NETWORKS)
+    return any(peer in net for net in get_settings().proxy_trusted_networks)
 
 
 def _header(request: Request, name: str) -> str | None:
@@ -340,40 +304,99 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 def _is_cross_site(request: Request) -> bool:
     """True for a browser request that another site triggered (v5.0.0-3.5.1).
 
-    The proxy's login cookie rides along on every request, so a state-changing
-    request must prove it comes from this origin.
+    Browsers attach Basic credentials and the proxy's login cookie to
+    cross-site requests, and the SameSite=Lax OAuth session cookie to requests
+    from sibling subdomains, so a state-changing request must prove it comes
+    from this origin.
     """
     if getattr(request, "method", "GET").upper() in _SAFE_METHODS:
         return False
     fetch_site = request.headers.get("sec-fetch-site")
     if fetch_site:
         return fetch_site not in ("same-origin", "none")
+    # Browsers send Sec-Fetch-* only to HTTPS (and localhost) origins.
     origin = request.headers.get("origin")
     if origin:
-        return urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+        return not _is_own_origin(origin, request.headers.get("host", ""))
     return False  # no browser metadata: not a browser, so no CSRF
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _endpoint(url: str) -> tuple[str, str, int | None] | None:
+    """(scheme, lowercase host, port with the scheme's default filled in), or
+    None when the URL names no host (e.g. `null`, `file://`)."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname, port or _DEFAULT_PORTS.get(scheme)
+
+
+def _is_own_origin(origin: str, host: str) -> bool:
+    """Origin names this app: by the Host header, or by BASE_URL when a reverse
+    proxy rewrites Host. Browsers drop default ports from Origin, so ports are
+    compared with the default filled in."""
+    own = _endpoint(origin)
+    if own is None:
+        return False
+    scheme, hostname, port = own
+    # Host carries no scheme: read it with the origin's, as before.
+    by_host = _endpoint(f"{scheme}://{host}") if host else None
+    if by_host is not None and by_host[1:] == (hostname, port):
+        return True
+    base_url = get_settings().base_url
+    return bool(base_url) and _endpoint(base_url) == own
+
+
+def _for_log(value: str | None) -> str:
+    return (value or "")[:200].replace("\r", "").replace("\n", "")
+
+
+def reject_cross_site(request: Request) -> None:
+    """403 for a cross-site state-changing request, in every auth mode.
+
+    Runs first in every require_* guard body, so a forged request never acts
+    and, without an Authorization header, never opens a Basic login prompt.
+    Routes without a guard are not checked: `/webhook/*` and `/health`
+    (server-to-server) and the GET-only login, logout and OAuth routes.
+    """
+    if not _is_cross_site(request):
+        return
+    headers = request.headers
+    logger.warning(
+        "Rejected cross-site request: Sec-Fetch-Site=%r Origin=%r Host=%r BASE_URL set=%s. "
+        "If this was your own admin page behind a proxy that rewrites Host, set BASE_URL to the public URL.",
+        _for_log(headers.get("sec-fetch-site")), _for_log(headers.get("origin")),
+        _for_log(headers.get("host")), bool(get_settings().base_url),
+    )
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
 
 
 def _proxy_user(request: Request, db: Session) -> User | None:
     """The user the trusted proxy asserts, created or updated on the fly."""
     if not _from_trusted_proxy(request):
         return None
-    sub = _header(request, PROXY_UID_HEADER)
+    settings = get_settings()
+    sub = _header(request, settings.proxy_auth_uid_header)
     if not sub:
         return None
-    if _is_cross_site(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
-    email = _header(request, PROXY_EMAIL_HEADER)
-    name = _header(request, PROXY_NAME_HEADER)
+    email = _header(request, settings.proxy_auth_email_header)
+    name = _header(request, settings.proxy_auth_name_header)
     u = db.query(User).filter(User.provider == PROXY_PROVIDER, User.provider_sub == sub).first()
     promotion_due = (
-        PROXY_TRUST_EMAIL and bool(email) and email.lower() in ADMIN_EMAILS
+        settings.proxy_auth_trust_email and bool(email) and email.lower() in settings.oauth_admin_emails
         and u is not None and not (u.is_admin and u.is_approved)
     )
     # Skip the write when nothing changed (upsert_user never clears a field).
     if u is not None and not promotion_due and email in (None, u.email) and name in (None, u.name):
         return u
-    return upsert_user(db, PROXY_PROVIDER, sub, email, name, email_verified=PROXY_TRUST_EMAIL)
+    return upsert_user(db, PROXY_PROVIDER, sub, email, name, email_verified=settings.proxy_auth_trust_email)
 
 
 def _session_user(request: Request, db: Session) -> User | None:
@@ -400,6 +423,7 @@ def require_login(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """Any authenticated principal (used for the 'pending approval' page)."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -414,6 +438,7 @@ def require_user(
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
     """An approved user (or admin). Pending -> /pending, blocked -> 403."""
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
@@ -431,11 +456,14 @@ def require_admin(
     db: Session = Depends(get_db),
     credentials: HTTPBasicCredentials | None = Depends(_basic),
 ) -> User:
+    reject_cross_site(request)
     if not login_enabled():
         return _check_basic(credentials)
     u = _session_user(request, db)
     if u is None:
         raise _redirect("/login")
+    if u.status == "blocked":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account blocked")
     if not u.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
     return u

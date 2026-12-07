@@ -1,6 +1,8 @@
 """OAuth/OIDC login, logout, the pending-approval page, and user management."""
 import logging
 import os
+from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -8,6 +10,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
 from .. import auth
+from ..config import get_settings
 from ..database import get_db
 from ..models import User
 
@@ -43,9 +46,10 @@ def login_page(request: Request):
 def logout(request: Request):
     if auth.oauth_enabled():
         request.session.clear()
-    if auth.proxy_auth_enabled() and auth.PROXY_LOGOUT_URL:
+    logout_url = get_settings().proxy_auth_logout_url
+    if auth.proxy_auth_enabled() and logout_url:
         # The proxy holds the real login; only it can end that session.
-        return RedirectResponse(url=auth.PROXY_LOGOUT_URL, status_code=303)
+        return RedirectResponse(url=logout_url, status_code=303)
     return RedirectResponse(url="/login", status_code=303)
 
 
@@ -74,10 +78,96 @@ async def oauth_login(provider: str, request: Request):
         if not auth.issuer_matches(issuer, cfg.discovery_url):
             logger.warning("oauth issuer mismatch for %s: %r", provider, issuer)
             return RedirectResponse(url="/login?error=auth", status_code=303)
-    redirect_uri = f"{auth.BASE_URL}/auth/{provider}/callback" if auth.BASE_URL else request.url_for(
+    base_url = get_settings().base_url
+    redirect_uri = f"{base_url}/auth/{provider}/callback" if base_url else request.url_for(
         "oauth_callback", provider=provider
     )
     return await client.authorize_redirect(request, redirect_uri)
+
+
+@dataclass
+class _Profile:
+    """Identity fields read from a provider; filled in place as they arrive."""
+
+    sub: Any = None
+    email: str | None = None
+    name: str | None = None
+    email_verified: bool = False
+
+
+async def _read_github_profile(client, token, profile: _Profile) -> None:
+    data = (await client.get("user", token=token)).json()
+    profile.sub = data.get("id")
+    profile.name = data.get("name") or data.get("login")
+    profile.email = data.get("email")
+    # GitHub only exposes verified addresses as the public profile email.
+    profile.email_verified = bool(profile.email)
+    if not profile.email:
+        emails = (await client.get("user/emails", token=token)).json()
+        profile.email, profile.email_verified = _primary_email(emails if isinstance(emails, list) else [])
+
+
+async def _merge_userinfo_endpoint(client, provider: str, token, claims: dict) -> dict:
+    """Add claims from the userinfo endpoint; the ID token claims win.
+
+    Some IdPs (e.g. GitLab) put the email only on the userinfo endpoint.
+    """
+    try:
+        extra = await client.userinfo(token=token)
+    except Exception as exc:  # optional: keep the ID token claims
+        logger.warning("oauth userinfo endpoint failed for %s: %s", provider, exc)
+        extra = {}
+    if str(extra.get("sub")) == str(claims.get("sub")):  # OIDC Core 5.3.2
+        return {**extra, **claims}
+    return claims
+
+
+def _apply_oidc_claims(provider: str, userinfo: dict, profile: _Profile) -> None:
+    profile.name = userinfo.get("name") or userinfo.get("nickname") or userinfo.get("preferred_username")
+    claimed_email = userinfo.get("email")
+    # Only trust `email` when the provider asserts it is verified (or the
+    # operator opted in); never use `preferred_username` for the
+    # (privileged) admin-email decision.
+    profile.email_verified = bool(claimed_email) and (
+        userinfo.get("email_verified") is True or auth.provider_trusts_email(provider)
+    )
+    profile.email = claimed_email
+    if provider == "microsoft" and not profile.email:
+        profile.email = userinfo.get("preferred_username")
+
+
+async def _read_oidc_profile(client, provider: str, token, profile: _Profile) -> None:
+    # Every other provider is OpenID Connect: Authlib has already checked
+    # the ID token signature, issuer, audience and nonce.
+    userinfo = token.get("userinfo") or await client.userinfo(token=token)
+    profile.sub = userinfo.get("sub")
+    if profile.sub and not userinfo.get("email") and "userinfo" in token:
+        userinfo = await _merge_userinfo_endpoint(client, provider, token, userinfo)
+    _apply_oidc_claims(provider, userinfo, profile)
+
+
+async def _read_profile(client, provider: str, token) -> _Profile:
+    """Read the user's identity; on failure keep whatever was read so far."""
+    profile = _Profile()
+    try:
+        if provider == "github":
+            await _read_github_profile(client, token, profile)
+        else:
+            await _read_oidc_profile(client, provider, token, profile)
+    except Exception as exc:
+        logger.warning("oauth userinfo failed for %s: %s", provider, exc)
+    return profile
+
+
+def _start_session(request: Request, user: User) -> RedirectResponse:
+    if user.status == "blocked":
+        request.session.clear()
+        return RedirectResponse(url="/login?error=blocked", status_code=303)
+
+    request.session["uid"] = user.id
+    if user.is_approved:
+        return RedirectResponse(url="/admin", status_code=303)
+    return RedirectResponse(url="/pending", status_code=303)
 
 
 @router.get("/auth/{provider}/callback", name="oauth_callback")
@@ -94,60 +184,12 @@ async def oauth_callback(provider: str, request: Request, db: Session = Depends(
         logger.warning("oauth callback failed for %s: %s", provider, exc)
         return RedirectResponse(url="/login?error=auth", status_code=303)
 
-    sub = email = name = None
-    email_verified = False
-    try:
-        if provider == "github":
-            profile = (await client.get("user", token=token)).json()
-            sub = profile.get("id")
-            name = profile.get("name") or profile.get("login")
-            email = profile.get("email")
-            # GitHub only exposes verified addresses as the public profile email.
-            email_verified = bool(email)
-            if not email:
-                emails = (await client.get("user/emails", token=token)).json()
-                email, email_verified = _primary_email(emails if isinstance(emails, list) else [])
-        else:
-            # Every other provider is OpenID Connect: Authlib has already checked
-            # the ID token signature, issuer, audience and nonce.
-            userinfo = token.get("userinfo") or await client.userinfo(token=token)
-            sub = userinfo.get("sub")
-            if sub and not userinfo.get("email") and "userinfo" in token:
-                # Some IdPs (e.g. GitLab) put the email only on the userinfo endpoint.
-                try:
-                    extra = await client.userinfo(token=token)
-                except Exception as exc:  # optional: keep the ID token claims
-                    logger.warning("oauth userinfo endpoint failed for %s: %s", provider, exc)
-                    extra = {}
-                if str(extra.get("sub")) == str(sub):  # OIDC Core 5.3.2
-                    userinfo = {**extra, **userinfo}
-            name = userinfo.get("name") or userinfo.get("nickname") or userinfo.get("preferred_username")
-            claimed_email = userinfo.get("email")
-            # Only trust `email` when the provider asserts it is verified (or the
-            # operator opted in); never use `preferred_username` for the
-            # (privileged) admin-email decision.
-            email_verified = bool(claimed_email) and (
-                userinfo.get("email_verified") is True or auth.provider_trusts_email(provider)
-            )
-            email = claimed_email
-            if provider == "microsoft" and not email:
-                email = userinfo.get("preferred_username")
-    except Exception as exc:
-        logger.warning("oauth userinfo failed for %s: %s", provider, exc)
-
-    if not sub:
+    profile = await _read_profile(client, provider, token)
+    if not profile.sub:
         return RedirectResponse(url="/login?error=userinfo", status_code=303)
 
-    user = auth.upsert_user(db, provider, sub, email, name, email_verified)
-
-    if user.status == "blocked":
-        request.session.clear()
-        return RedirectResponse(url="/login?error=blocked", status_code=303)
-
-    request.session["uid"] = user.id
-    if user.is_approved:
-        return RedirectResponse(url="/admin", status_code=303)
-    return RedirectResponse(url="/pending", status_code=303)
+    user = auth.upsert_user(db, provider, profile.sub, profile.email, profile.name, profile.email_verified)
+    return _start_session(request, user)
 
 
 # ── User management (admin only) ────────────────────────────────────────────

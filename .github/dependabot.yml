@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # The pip-compile locks pin transitive packages too; without this,
+    # Dependabot would only propose updates for the direct ones.
+    allow:
+      - dependency-type: all
     groups:
       python-deps:
         patterns: ["*"]

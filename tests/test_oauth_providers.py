@@ -43,26 +43,26 @@ def test_google_uses_google_discovery():
 
 def test_github_and_microsoft_keep_working():
     cfgs = _configs(["github", "microsoft"], GITHUB_CLIENT_ID="g", MICROSOFT_CLIENT_ID="m",
-                    MICROSOFT_TENANT="contoso")
+                    MICROSOFT_CLIENT_SECRET="ms-secret", MICROSOFT_TENANT="contoso")
     assert cfgs["github"].kind == "github"
     assert cfgs["github"].label == "GitHub"
     assert cfgs["microsoft"].kind == "oidc"
     assert cfgs["microsoft"].label == "Microsoft"
     assert "contoso" in cfgs["microsoft"].register_kwargs["server_metadata_url"]
+    assert cfgs["microsoft"].register_kwargs["client_secret"] == "ms-secret"
 
 
 def test_provider_without_client_id_is_skipped():
     assert _configs(["github", "microsoft", "gitlab", "google"]) == {}
 
 
-def test_register_providers_registers_configured_clients(monkeypatch):
+def test_register_providers_registers_configured_clients(monkeypatch, override_settings):
     from authlib.integrations.starlette_client import OAuth
 
     monkeypatch.setattr(auth, "oauth", OAuth())
     monkeypatch.setattr(auth, "PROVIDERS", {})
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["gitlab"])
-    monkeypatch.setenv("GITLAB_CLIENT_ID", "cid")
-    monkeypatch.setenv("GITLAB_BASE_URL", "https://git.example.com")
+    override_settings(oauth_enabled_providers=("gitlab",),
+                      env={"GITLAB_CLIENT_ID": "cid", "GITLAB_BASE_URL": "https://git.example.com"})
     auth._register_providers()
     assert auth.available_providers() == ["gitlab"]
     assert auth.provider_label("gitlab") == "GitLab"
@@ -166,47 +166,46 @@ class _MetaClient:
         return "redirect"
 
 
-def _login(monkeypatch, provider, client, discovery):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", [provider])
+def _login(monkeypatch, override_settings, provider, client, discovery):
+    override_settings(oauth_enabled_providers=(provider,), base_url="https://notify.example.com")
     monkeypatch.setattr(auth.oauth, "create_client", lambda p: client)
-    monkeypatch.setattr(auth, "BASE_URL", "https://notify.example.com")
     monkeypatch.setattr(auth, "PROVIDERS", {provider: auth.ProviderConfig(
         name=provider, label=provider, kind="oidc", register_kwargs={},
         discovery_url=discovery, check_issuer=True)})
     return asyncio.run(auth_routes.oauth_login(provider, types.SimpleNamespace(session={})))
 
 
-def test_v5_0_0_10_5_3_login_refuses_mismatching_issuer(monkeypatch):
+def test_v5_0_0_10_5_3_login_refuses_mismatching_issuer(monkeypatch, override_settings):
     client = _MetaClient("https://evil.example.com")
-    resp = _login(monkeypatch, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
+    resp = _login(monkeypatch, override_settings, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
     assert resp.status_code == 303
     assert resp.headers["location"] == "/login?error=auth"
     assert not client.redirected
 
 
-def test_login_refuses_when_metadata_cannot_be_loaded(monkeypatch):
+def test_login_refuses_when_metadata_cannot_be_loaded(monkeypatch, override_settings):
     class _Broken(_MetaClient):
         async def load_server_metadata(self):
             raise RuntimeError("discovery down")
 
     client = _Broken(None)
-    resp = _login(monkeypatch, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
+    resp = _login(monkeypatch, override_settings, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
     assert resp.headers["location"] == "/login?error=auth"
     assert not client.redirected
 
 
-def test_login_redirects_when_issuer_matches(monkeypatch):
+def test_login_redirects_when_issuer_matches(monkeypatch, override_settings):
     client = _MetaClient("https://gitlab.com")
-    resp = _login(monkeypatch, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
+    resp = _login(monkeypatch, override_settings, "gitlab", client, "https://gitlab.com/.well-known/openid-configuration")
     assert resp == "redirect"
     assert client.redirected
 
 
 # ── Labels on the login page ────────────────────────────────────────────────
-def test_login_page_shows_provider_labels(monkeypatch):
+def test_login_page_shows_provider_labels(monkeypatch, override_settings):
     from starlette.requests import Request
 
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["gitlab", "authentik"])
+    override_settings(oauth_enabled_providers=("gitlab", "authentik"))
     monkeypatch.setattr(auth, "available_providers", lambda: ["gitlab", "authentik"])
     monkeypatch.setattr(auth, "PROVIDERS", {
         "gitlab": auth.ProviderConfig(name="gitlab", label="GitLab", kind="oidc", register_kwargs={}),

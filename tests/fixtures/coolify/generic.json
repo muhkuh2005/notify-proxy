@@ -1,0 +1,6 @@
+{
+  "status": "finished",
+  "name": "billing-worker",
+  "message": "Nightly sync completed",
+  "url": "https://billing.example.com"
+}
