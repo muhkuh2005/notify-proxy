@@ -117,9 +117,9 @@ flowchart LR
    Webhook** and paste it. The URL has the form
    `https://<domain>/webhook/coolify/<COOLIFY_INCOMING_TOKEN>`.
 
-   The page builds the URL from the request it received. uvicorn trusts
-   `X-Forwarded-Proto` only from `127.0.0.1` and the Dockerfile does not change
-   that, so behind the Coolify proxy the page shows `http://`. Change the
+   The page builds the URL from the request it received. The image runs
+   uvicorn with `--no-proxy-headers`, so it ignores `X-Forwarded-Proto` and
+   behind the Coolify proxy the page shows `http://`. Change the
    scheme to `https://` before pasting. The same applies to the per-project
    webhook URLs.
 

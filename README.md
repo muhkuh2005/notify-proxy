@@ -56,9 +56,10 @@ All configuration is via environment variables:
 | `ADMIN_PASSWORD` | **yes** | — | Admin UI password; app won't start if unset/`changeme` |
 | `DATABASE_URL` | no | `sqlite:////data/notify-proxy.db` | SQLAlchemy database URL |
 | `TOKEN_ENCRYPTION_KEY` | no | — | Fernet key; encrypts secret columns (tokens, webhook URLs, SMTP pw) at rest |
-| `RATELIMIT_ENABLED` | no | `true` | In-memory per-IP rate limiting on login + webhooks |
-| `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and IP on `/login` and `/auth/*` |
-| `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and IP on `/webhook/*` |
+| `RATELIMIT_ENABLED` | no | `true` | In-memory [rate limiting](#rate-limiting) per client address on login, webhooks and failed Basic logins |
+| `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and client on `/login` and `/auth/*`; also failed Basic logins per minute and client |
+| `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and client on `/webhook/*` |
+| `TRUSTED_PROXIES` | no | loopback + private ranges | Comma list of reverse-proxy addresses/networks whose `X-Forwarded-For` names the client, or `none`; see [Rate limiting](#rate-limiting) |
 | `NOTIFY_RETRY_ATTEMPTS` | no | `3` | Send attempts per notification (exponential backoff) |
 | `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` |
 | `COOLIFY_BASE_URL` | no | — | Coolify instance URL, enables "Sync from Coolify" |
@@ -178,9 +179,11 @@ Security requirements (operator responsibility):
   `authResponseHeaders` of the `forwardAuth` middleware). On a route excluded
   from forward auth, client headers reach the app unchanged from a trusted
   address. Exclude only `/webhook/*` and `/health`: they do not read the headers.
-- uvicorn rewrites the client address from `X-Forwarded-For` only for peers in
-  `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Leave it at the default, otherwise
-  the app no longer sees the proxy address and proxy login fails.
+- Proxy login checks the TCP peer address, never `X-Forwarded-For`: the image runs
+  uvicorn with `--no-proxy-headers`, so `FORWARDED_ALLOW_IPS` has no effect.
+  `X-Forwarded-For` only decides the client address for rate limiting, and only
+  from `TRUSTED_PROXIES` (see [Rate limiting](#rate-limiting)). That list does
+  not grant login rights; in a forward-auth setup both name the same proxy.
 - Coolify cannot log in, so `/webhook/*` and `/health` must bypass forward auth.
 - Authentik users can change their own email, so the header email is unverified
   unless you set `PROXY_AUTH_TRUST_EMAIL=true`.
@@ -208,6 +211,47 @@ HTTP the `Origin` check decides, so behind a reverse proxy either forward the
 original `Host` header (Traefik and Caddy do by default) or set `BASE_URL` to
 the public URL. A `Referrer-Policy: no-referrer` header makes browsers send
 `Origin: null` on plain HTTP, which is rejected.
+
+## Rate limiting
+
+In-memory, per process, lost on restart (several replicas would each allow the
+full limit). All limits use a sliding 60-second window per client address:
+
+| What | Limit | Setting |
+|---|---|---|
+| Requests to `/login` and `/auth/*` (one bucket) | 10 per minute | `RATELIMIT_LOGIN_PER_MIN` |
+| Requests to `/webhook/*` | 120 per minute | `RATELIMIT_WEBHOOK_PER_MIN` |
+| Failed HTTP Basic logins (wrong user or password) on the admin UI | 10 per minute | `RATELIMIT_LOGIN_PER_MIN` |
+
+Over the limit the app answers `429 {"detail": "rate limit exceeded"}`. For
+Basic auth this happens before the password is checked, so a correct password
+from a limited client is refused too, until its failures are older than a
+minute. Requests without credentials and successful logins are never counted,
+so a logged-in admin is never throttled. `RATELIMIT_ENABLED=false` switches all
+of it off.
+
+**No account lockout.** The limit belongs to the client address (IPv6: its
+`/64`), never to the user name: an attacker can only use up their own
+address's attempts, and the admin can still log in from anywhere else. Clients
+behind one address (NAT, or every client when `TRUSTED_PROXIES` is wrong for
+the deployment) share it.
+
+**Client address.** The TCP peer, unless the peer is in `TRUSTED_PROXIES` and
+sends `X-Forwarded-For`; then the right-most entry that is not itself a trusted
+proxy. Every entry must be an IP address; otherwise the peer address is used.
+The default trusts loopback and the private ranges
+(`127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`), which
+fits a reverse proxy on a Docker network with no setting. Its limit: any peer
+with a private address (another container on a shared Docker network, a LAN
+host when the port is published) can still choose its address. To close that,
+set the proxy's exact address or subnet, e.g. for the Coolify network
+`docker network inspect coolify --format '{{(index .IPAM.Config 0).Subnet}}'`.
+Behind a proxy with a public address, list that address. `none` trusts no one.
+The proxy must replace a client-sent `X-Forwarded-For` or append to it (Traefik
+replaces it by default). An invalid entry stops the app at boot. Headers from a
+peer outside the list are ignored, with one warning per process
+(`Ignoring X-Forwarded-For from <peer>: not in TRUSTED_PROXIES`); if it names
+your proxy, add the proxy to `TRUSTED_PROXIES`.
 
 ## Endpoints
 
@@ -252,6 +296,7 @@ make lint      # ruff, as in CI
 - **Set `COOLIFY_INCOMING_TOKEN`.** The `/webhook/coolify/{token}` endpoint is only enabled when this token is configured; requests must include it. Leave it unset and the endpoint stays disabled (returns 404).
 - **Set `TOKEN_ENCRYPTION_KEY`.** Without it, bot tokens, webhook URLs and SMTP passwords are stored as plaintext in the SQLite database. Either way, protect the `/data` volume and keep the database off shared storage.
 - **Put the admin UI behind TLS** (reverse proxy). HTTP Basic Auth sends credentials in every request.
+- **Check `TRUSTED_PROXIES`** when the app is behind a reverse proxy with a public address or shares a Docker network with untrusted containers; see [Rate limiting](#rate-limiting).
 
 ## License
 
