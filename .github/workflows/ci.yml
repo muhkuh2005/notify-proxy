@@ -6,9 +6,13 @@ on:
     paths-ignore:
       - "**/*.md"
   pull_request:
+  # Build & Deploy calls this workflow so a commit only ships after it passed.
+  workflow_call:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow names the caller when this runs via workflow_call, so the
+  # standalone run and the one inside Build & Deploy never cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,3 +36,14 @@ jobs:
         run: make lint PYTHON=python
       - name: Run tests
         run: make test PYTHON=python
+
+  docker-smoke:
+    name: Docker image smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image and smoke-test it
+        run: make smoke

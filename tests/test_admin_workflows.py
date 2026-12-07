@@ -1,25 +1,30 @@
-"""Admin route behaviour not covered by tests/test_admin_routes.py.
+"""Admin UI workflows driven over HTTP.
 
 Covers the Telegram @username / verification-bot flow, the post-create test
-message for every bot type, ``_test_and_redirect`` (self-heal, success, failure
-redirect), per-type bot updates, event filters, Coolify sync, and the
+message for every bot type, re-testing a destination (self-heal, success,
+failure redirect), per-type bot updates, event filters, Coolify sync, and the
 non-admin view of a project page.
 
 Same fixture pattern as tests/test_admin_routes.py: the ``db`` fixture hands
 route handlers the *same* SQLite session the test holds (otherwise SQLite
-deadlocks). Every outbound notifier call is replaced by a recorder, so no test
-touches the network and each test can assert what would have been sent.
+deadlocks). Every notifier function admin.py calls is replaced by a recorder, so no
+test touches the network and each test can assert what would have been sent.
+Coolify is mocked at the HTTP transport with respx. Pending verification codes
+are observed through ``app.services.verification``'s public functions.
 """
+from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from app import auth
+from app.config import get_settings
 from app.database import SessionLocal, get_db
 from app.main import app
 from app.models import AuditLog, Bot, Destination, DestinationType, Project, Setting, User
-from app.routes import admin as admin_routes
 from app.services import verification
 
 AUTH = ("admin", "test-password")
@@ -59,7 +64,7 @@ class Recorder:
 
 
 @pytest.fixture(autouse=True)
-def net(monkeypatch):
+def net(monkeypatch, override_settings):
     """Replace every network-facing call admin.py can make with a recorder."""
     rec = Recorder()
 
@@ -98,9 +103,8 @@ def net(monkeypatch):
     monkeypatch.setattr("app.notifiers.telegram.get_updates", get_updates)
     monkeypatch.setattr("app.notifiers.mattermost.resolve_channel_id", resolve_channel_id)
     # get_setting falls back to the env var of the same name; keep tests hermetic.
-    monkeypatch.delenv("VERIFICATION_BOT_TOKEN", raising=False)
-    # Pending verification codes live in a module-global dict.
-    monkeypatch.setattr(verification, "_pending", {})
+    env = {k: v for k, v in get_settings().env.items() if k != "VERIFICATION_BOT_TOKEN"}
+    override_settings(verification_bot_token="", env=env)
     return rec
 
 
@@ -108,6 +112,13 @@ def net(monkeypatch):
 def clean(db):
     yield
     db.rollback()
+    # Verification codes outlive the request (and their destination), and SQLite
+    # hands the same destination id to the next test. Expire every code through
+    # the public clock seam; the next lookup sweeps them all.
+    later = verification.now_utc() + timedelta(minutes=11)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(verification, "now_utc", lambda: later)
+        verification.get_by_dest(0)
     db.query(Destination).delete()
     db.query(Bot).delete()
     db.query(Project).delete()
@@ -253,14 +264,17 @@ def test_destination_add_telegram_username_from_db_cache(client, db, net):
     assert net.args("telegram.send_detail")[0][1] == "555"
 
 
-def test_destination_add_telegram_unresolvable_without_vbot_400(client, db, net):
+def test_destination_add_telegram_unresolvable_without_vbot_400(client, db, net, monkeypatch):
+    created = []
+    real_create = verification.create
+    monkeypatch.setattr(verification, "create", lambda *a: created.append(a) or real_create(*a))
     p = _project(db)
     b = _tg_bot(db)
     r = _post(client, f"/admin/projects/{p.id}/destinations/add", {"bot_id": b.id, "telegram_chat_id": "@ghost"})
     assert r.status_code == 400
     assert "Verification bot not configured" in r.json()["detail"]
     assert db.query(Destination).count() == 0
-    assert verification._pending == {}
+    assert created == []  # no verification code started
 
 
 def test_destination_add_telegram_unresolvable_starts_verification(client, db, net):
@@ -275,8 +289,9 @@ def test_destination_add_telegram_unresolvable_starts_verification(client, db, n
     assert d.telegram_chat_label == "@ghost"
     assert urlparse(_loc(r)).path == f"/admin/destinations/{d.id}/verify"
     code = _query(r)["code"][0]
-    assert verification._pending[code]["dest_id"] == d.id
-    assert verification._pending[code]["label"] == "@ghost"
+    pending_code, entry = verification.get_by_dest(d.id)
+    assert pending_code == code
+    assert entry["label"] == "@ghost"
     assert "telegram.send_detail" not in net.names()  # nothing to test against yet
 
 
@@ -354,6 +369,15 @@ def test_destination_add_email_passes_smtp_settings(client, db, net):
     assert db.query(Destination).one().email_to == "to@x"
 
 
+def test_destination_add_slack_test_message_uses_mrkdwn(client, db, net):
+    # Slack renders *bold*; Markdown's **bold** would show the asterisks.
+    p = _project(db)
+    b = _bot(db, "b", DestinationType.slack, slack_url="https://hooks.slack/x")
+    _post(client, f"/admin/projects/{p.id}/destinations/add", {"bot_id": b.id})
+    text = net.args("slack.send")[0][1]
+    assert "*notify-proxy*" in text and "**" not in text
+
+
 @pytest.mark.parametrize("bot_type", [DestinationType.slack, DestinationType.discord])
 def test_destination_add_webhook_bot_without_url_is_not_tested(client, db, net, bot_type):
     p = _project(db)
@@ -373,7 +397,7 @@ def test_destination_add_email_bot_without_smtp_is_not_tested(client, db, net):
     assert net.calls == []
 
 
-# ── _test_and_redirect (via /test) ──────────────────────────────────────────
+# ── Re-test a destination (/test) ──────────────────────────────────────────
 def test_destination_test_success(client, db, net):
     p = _project(db)
     d = _tg_dest(db, p, _tg_bot(db), telegram_chat_id="42")
@@ -545,19 +569,31 @@ def test_project_routes_missing_404(client, db, path, data):
 
 
 # ── sync-coolify (configured) ───────────────────────────────────────────────
-def test_sync_coolify_configured_reports_total(client, db, monkeypatch):
-    seen = []
+COOLIFY = "https://cf.example.test"
 
-    async def fake_sync(session):
-        seen.append(session)
-        return {"created": ["a", "b"], "updated": ["c"], "skipped": ["d"]}
 
-    monkeypatch.setattr(admin_routes.coolify_sync, "is_configured", lambda: True)
-    monkeypatch.setattr(admin_routes.coolify_sync, "sync_projects", fake_sync)
-    r = _post(client, "/admin/sync-coolify")
+def test_sync_coolify_configured_reports_created_and_updated(client, db, override_settings):
+    override_settings(coolify_base_url=COOLIFY, coolify_token="cf-tok")
+    _project(db, "c")  # known by name only -> gets its Coolify uuid (updated)
+    _project(db, "d (server)", coolify_server_uuid="s-d")  # already linked (skipped)
+
+    with respx.mock:
+        respx.get(f"{COOLIFY}/api/v1/applications").mock(return_value=httpx.Response(200, json=[
+            {"uuid": "a-a", "name": "a"}, {"uuid": "a-b", "name": "b"}, {"uuid": "a-c", "name": "c"},
+        ]))
+        respx.get(f"{COOLIFY}/api/v1/servers").mock(return_value=httpx.Response(200, json=[
+            {"uuid": "s-d", "name": "d"},
+        ]))
+        respx.get(f"{COOLIFY}/api/v1/projects").mock(return_value=httpx.Response(200, json=[]))
+        r = _post(client, "/admin/sync-coolify")
+
     assert r.status_code == 303
-    assert _loc(r) == "/admin?synced=3"
-    assert seen == [db]
+    assert _loc(r) == "/admin?synced=3"  # 2 created + 1 updated; skipped is not counted
+    db.expire_all()
+    synced = db.query(Project).filter(Project.name.in_(["a", "b", "c", "d (server)"]))
+    assert {p.name: p.coolify_uuid for p in synced} == {
+        "a": "a-a", "b": "a-b", "c": "a-c", "d (server)": None,
+    }
 
 
 # ── settings ────────────────────────────────────────────────────────────────
@@ -679,7 +715,7 @@ def test_verify_start_requires_verification_bot(client, db):
     _, d = _pending_dest(db)
     r = client.get(f"/admin/destinations/{d.id}/verify-start", auth=AUTH, follow_redirects=False)
     assert r.status_code == 400
-    assert verification._pending == {}
+    assert verification.get_by_dest(d.id) is None
 
 
 def test_verify_start_creates_then_reuses_code(client, db):
@@ -689,10 +725,10 @@ def test_verify_start_creates_then_reuses_code(client, db):
     assert r1.status_code == 303
     assert urlparse(_loc(r1)).path == f"/admin/destinations/{d.id}/verify"
     code = _query(r1)["code"][0]
-    assert verification._pending[code]["label"] == "@frank"
+    assert verification.get_by_dest(d.id)[1]["label"] == "@frank"
     r2 = client.get(f"/admin/destinations/{d.id}/verify-start", auth=AUTH, follow_redirects=False)
     assert _query(r2)["code"] == [code]
-    assert len(verification._pending) == 1
+    assert verification.get_by_dest(d.id)[0] == code
 
 
 def test_verify_start_missing_dest_404(client, db):
@@ -728,7 +764,7 @@ def test_verify_poll_code_not_yet_received(client, db, net):
     assert net.args("telegram.get_updates") == [("vtok",)]
     db.refresh(d)
     assert d.enabled is False and d.telegram_chat_id is None
-    assert code in verification._pending
+    assert verification.get_by_dest(d.id)[0] == code  # still waiting
 
 
 def test_verify_poll_match_binds_chat_and_tests(client, db, net):
@@ -744,7 +780,7 @@ def test_verify_poll_match_binds_chat_and_tests(client, db, net):
     db.refresh(d)
     assert d.telegram_chat_id == "4242"
     assert d.enabled is True and d.last_test_ok is True
-    assert code not in verification._pending
+    assert verification.get_by_dest(d.id) is None  # code consumed
     assert net.args("telegram.send_detail")[0][:2] == ("bot-tok", "4242")
 
 
@@ -760,4 +796,4 @@ def test_verify_poll_match_via_channel_post_without_bot_token(client, db, net):
     assert d.enabled is True
     assert d.last_test_ok is None  # no notification bot token -> no test message
     assert "telegram.send_detail" not in net.names()
-    assert code not in verification._pending
+    assert verification.get_by_dest(d.id) is None  # code consumed

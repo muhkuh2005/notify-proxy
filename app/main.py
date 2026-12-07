@@ -1,62 +1,36 @@
 import logging
 import os
+import sqlite3
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, ratelimit
-from .database import Base, engine
+from . import auth, ratelimit, security_log
+from .config import get_settings
+from .database import check_database, engine
+from .migrations import upgrade_to_head
 from .routes.admin import router as admin_router
 from .routes.auth import router as auth_router
 from .routes.webhook import router as webhook_router
 
+settings = get_settings()
+logger = logging.getLogger(__name__)
+
 logging.basicConfig(
-    level=os.environ.get("LOG_LEVEL", "INFO"),
+    level=settings.log_level,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
+# httpx logs every request URL at INFO; Telegram/Slack/Discord URLs embed secrets.
+# authlib logs the PKCE code verifier at DEBUG during the OIDC login redirect.
+for name in ("httpx", "httpcore", "authlib"):
+    logging.getLogger(name).setLevel(logging.WARNING)
 
-
-class _SuppressHealthAccessLog(logging.Filter):
-    """Drop uvicorn access-log lines for the /health probe (Coolify hits it
-    every few seconds and drowns out real requests)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) >= 3:
-            return str(args[2]) != "/health"
-        return True
-
-
-logging.getLogger("uvicorn.access").addFilter(_SuppressHealthAccessLog())
-
-if auth.oauth_enabled():
-    # OAuth mode: a signed session cookie is mandatory; Basic password is not used.
-    if not os.environ.get("SESSION_SECRET"):
-        raise RuntimeError("SESSION_SECRET must be set when OAUTH_ENABLED_PROVIDERS is configured.")
-    if not auth.available_providers():
-        raise RuntimeError(
-            "OAUTH_ENABLED_PROVIDERS is set but no provider has credentials. Set "
-            "<NAME>_CLIENT_ID for github/microsoft/google/gitlab, or "
-            "OIDC_<NAME>_DISCOVERY_URL and OIDC_<NAME>_CLIENT_ID for a generic OIDC provider."
-        )
-if auth.proxy_auth_enabled():
-    # Proxy mode: identity headers are only safe from known proxy addresses.
-    auth.parse_trusted_proxies(auth.PROXY_TRUSTED_PROXIES_RAW)  # raises on a bad entry
-    if not auth.PROXY_TRUSTED_NETWORKS:
-        raise RuntimeError(
-            "PROXY_AUTH_ENABLED is set but PROXY_AUTH_TRUSTED_PROXIES is empty. "
-            "List the address or network of the authenticating proxy."
-        )
-if not auth.login_enabled() and os.environ.get("ADMIN_PASSWORD", "") in ("", "changeme"):
-    # Basic mode: refuse to boot with an unset/default password — the admin UI
-    # has no other auth gate, so a weak password exposes every stored bot token.
-    raise RuntimeError(
-        "ADMIN_PASSWORD is unset or still 'changeme'. Set a strong ADMIN_PASSWORD, "
-        "or enable OAuth via OAUTH_ENABLED_PROVIDERS or proxy login via PROXY_AUTH_ENABLED."
-    )
-
+# Refuse to boot with an unsafe or incomplete auth configuration.
+settings.validate(auth.available_providers())
 
 app = FastAPI(title="notify-proxy", docs_url=None, redoc_url=None)
 
@@ -66,57 +40,34 @@ if ratelimit.enabled():
 if auth.oauth_enabled():
     app.add_middleware(
         SessionMiddleware,
-        secret_key=os.environ["SESSION_SECRET"],
+        secret_key=settings.session_secret,
         same_site="lax",
-        https_only=auth.BASE_URL.startswith("https"),
+        https_only=settings.base_url.startswith("https"),
     )
+
+
+@app.exception_handler(security_log.AccessDenied)
+async def _log_access_denied(request: Request, exc: security_log.AccessDenied):
+    """authz.denied (RFC 0011), then the default HTTPException answer."""
+    security_log.log_event(logging.WARNING, "authz.denied", request,
+                           reason=exc.reason, user_id=exc.user_id, user=exc.user)
+    return await http_exception_handler(request, exc)
+
 
 @app.get("/health")
 def health():
+    try:
+        check_database()
+    except (sqlite3.Error, SQLAlchemyError, OSError) as exc:
+        # Class and SQLite error name only (e.g. SQLITE_CANTOPEN, SQLITE_BUSY):
+        # driver messages may carry file paths or connection details.
+        error_name = getattr(getattr(exc, "orig", exc), "sqlite_errorname", "")
+        logger.warning("Health check failed: database unavailable (%s %s)", type(exc).__name__, error_name)
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, content={"status": "error"})
     return {"status": "ok"}
 
-Base.metadata.create_all(bind=engine)
-
-# Additive migrations for columns added after initial deploy
-with engine.connect() as _conn:
-    for _stmt in [
-        "ALTER TABLE projects ADD COLUMN coolify_uuid TEXT",
-        "ALTER TABLE projects ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE projects ADD COLUMN filter_mode TEXT NOT NULL DEFAULT 'all'",
-        "ALTER TABLE projects ADD COLUMN coolify_server_uuid TEXT",
-        "ALTER TABLE projects ADD COLUMN coolify_project_name TEXT",
-        "ALTER TABLE destinations ADD COLUMN bot_id INTEGER REFERENCES bots(id)",
-        "ALTER TABLE destinations ADD COLUMN ntfy_topic TEXT",
-        "ALTER TABLE destinations ADD COLUMN telegram_chat_label TEXT",
-        "ALTER TABLE destinations ADD COLUMN filter_mode TEXT",
-        "ALTER TABLE destinations ADD COLUMN last_test_ok INTEGER",
-        "ALTER TABLE bots ADD COLUMN mattermost_url TEXT",
-        "ALTER TABLE bots ADD COLUMN mattermost_token TEXT",
-        "ALTER TABLE bots ADD COLUMN mattermost_team TEXT",
-        "ALTER TABLE destinations ADD COLUMN mattermost_target TEXT",
-        "ALTER TABLE destinations ADD COLUMN mattermost_channel_id TEXT",
-        "ALTER TABLE bots ADD COLUMN owner_id INTEGER REFERENCES users(id)",
-        "ALTER TABLE bots ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'",
-        "ALTER TABLE destinations ADD COLUMN owner_id INTEGER REFERENCES users(id)",
-        "ALTER TABLE destinations ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'",
-        "ALTER TABLE bots ADD COLUMN slack_url TEXT",
-        "ALTER TABLE bots ADD COLUMN discord_url TEXT",
-        "ALTER TABLE bots ADD COLUMN smtp_host TEXT",
-        "ALTER TABLE bots ADD COLUMN smtp_port INTEGER",
-        "ALTER TABLE bots ADD COLUMN smtp_user TEXT",
-        "ALTER TABLE bots ADD COLUMN smtp_password TEXT",
-        "ALTER TABLE bots ADD COLUMN smtp_from TEXT",
-        "ALTER TABLE bots ADD COLUMN smtp_use_tls INTEGER NOT NULL DEFAULT 1",
-        "ALTER TABLE destinations ADD COLUMN email_to TEXT",
-        "ALTER TABLE destinations ADD COLUMN ntfy_priority INTEGER",
-        "ALTER TABLE projects ADD COLUMN event_filter TEXT NOT NULL DEFAULT 'all'",
-        "ALTER TABLE destinations ADD COLUMN event_filter TEXT",
-    ]:
-        try:
-            _conn.execute(text(_stmt))
-            _conn.commit()
-        except Exception:
-            pass
+# Create or upgrade the schema (Alembic revisions in app/migrations/).
+upgrade_to_head(engine)
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
 app.mount("/static", StaticFiles(directory=static_dir), name="static")

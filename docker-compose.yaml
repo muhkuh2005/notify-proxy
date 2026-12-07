@@ -2,6 +2,15 @@ services:
   app:
     image: ${NOTIFY_PROXY_IMAGE:-ghcr.io/your-org/notify-proxy:main}
     pull_policy: always
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
     expose:
       - "8000"
     volumes:
@@ -34,15 +43,24 @@ services:
       OIDC_AUTHENTIK_CLIENT_ID: ${OIDC_AUTHENTIK_CLIENT_ID:-}
       OIDC_AUTHENTIK_CLIENT_SECRET: ${OIDC_AUTHENTIK_CLIENT_SECRET:-}
       OIDC_AUTHENTIK_LABEL: ${OIDC_AUTHENTIK_LABEL:-Authentik}
+      OIDC_AUTHENTIK_SCOPE: ${OIDC_AUTHENTIK_SCOPE:-}
       OIDC_AUTHENTIK_TRUST_EMAIL: ${OIDC_AUTHENTIK_TRUST_EMAIL:-false}
       PROXY_AUTH_ENABLED: ${PROXY_AUTH_ENABLED:-false}
       PROXY_AUTH_TRUSTED_PROXIES: ${PROXY_AUTH_TRUSTED_PROXIES:-}
+      PROXY_AUTH_UID_HEADER: ${PROXY_AUTH_UID_HEADER:-X-authentik-uid}
+      PROXY_AUTH_EMAIL_HEADER: ${PROXY_AUTH_EMAIL_HEADER:-X-authentik-email}
+      PROXY_AUTH_NAME_HEADER: ${PROXY_AUTH_NAME_HEADER:-X-authentik-name}
       PROXY_AUTH_TRUST_EMAIL: ${PROXY_AUTH_TRUST_EMAIL:-false}
       PROXY_AUTH_LOGOUT_URL: ${PROXY_AUTH_LOGOUT_URL:-}
       RATELIMIT_ENABLED: ${RATELIMIT_ENABLED:-true}
       RATELIMIT_LOGIN_PER_MIN: ${RATELIMIT_LOGIN_PER_MIN:-10}
       RATELIMIT_WEBHOOK_PER_MIN: ${RATELIMIT_WEBHOOK_PER_MIN:-120}
+      # Peers whose X-Forwarded-For names the client; empty = loopback + private ranges.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       NOTIFY_RETRY_ATTEMPTS: ${NOTIFY_RETRY_ATTEMPTS:-3}
+      # Fernet key: encrypts bot tokens, webhook URLs and SMTP passwords at rest.
+      # Rows are encrypted when next written. Never change or remove it once set.
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
     logging:
       driver: json-file
       options:
@@ -57,6 +75,9 @@ services:
       - default
       - coolify
     restart: unless-stopped
+    # A webhook's sends run after the response; with retries one takes up to ~33 s.
+    # The default 10 s would kill them on every redeploy.
+    stop_grace_period: 40s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s

@@ -1,0 +1,11 @@
+{
+  "success": true,
+  "message": "Database backup successful",
+  "event": "backup_success",
+  "database_name": "shop-db",
+  "database_uuid": "db-uuid-0001",
+  "database_type": "postgresql",
+  "frequency": "0 3 * * *",
+  "trigger": "scheduled",
+  "url": "https://coolify.example.com/project/p1/environment/e1/database/db-uuid-0001"
+}

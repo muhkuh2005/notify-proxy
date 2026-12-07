@@ -1,5 +1,5 @@
-"""Gaps in app/routes/webhook.py: status derivation, version lookup misses,
-server-event formatting, malformed bodies, and per-destination send wiring.
+"""Gaps in app/routes/webhook.py: malformed bodies and per-destination send
+wiring. The pure formatting helpers are tested in tests/test_webhook_format.py.
 
 Every notifier is stubbed so nothing leaves the process; stubs record their
 arguments so tests can assert what would have been sent.
@@ -14,7 +14,6 @@ from app.database import SessionLocal, get_db
 from app.main import app
 from app.models import Bot, Destination, DestinationType, Project
 from app.routes import webhook
-from app.routes.webhook import _derive_status, _format_message, _resolve_version
 
 PREFIX = "cov-wh-"
 
@@ -95,66 +94,17 @@ def _dispatch(db, project, payload):
     return asyncio.run(webhook._dispatch(p, payload, db))
 
 
-# ── _derive_status ──────────────────────────────────────────────────────────
-def test_derive_status_from_success_flag():
-    assert _derive_status({"success": True}) == "success"
-    assert _derive_status({"success": False}) == "failed"
-
-
-def test_derive_status_failure_words_in_message():
-    assert _derive_status({"message": "Build ERROR in step 3"}) == "failed"
-    assert _derive_status({"message": "deploy failed"}) == "failed"
-
-
-# ── _resolve_version ────────────────────────────────────────────────────────
-@pytest.mark.parametrize("info", [None, {}])
-def test_resolve_version_none_when_deployment_lookup_yields_nothing(monkeypatch, info):
-    seen = []
-
-    async def lookup(uuid):
-        seen.append(uuid)
-        return info
-    monkeypatch.setattr("app.services.coolify_sync.get_deployment_info", lookup)
-
-    assert asyncio.run(_resolve_version({"deployment_uuid": "dep-1"})) is None
-    assert seen == ["dep-1"]
-
-
-# ── Server-event formatting ─────────────────────────────────────────────────
-def test_server_event_without_type_uses_message_once_and_links_url():
-    title, body = _format_message({
-        "server_name": "edge-1",
-        "message": "Docker cleanup finished",
-        "url": "https://coolify.example/server/1",
-    })
-    assert title == "✅ edge-1: Docker cleanup finished"
-    # The label equals the message, so it is not repeated as a <code> line.
-    assert body == (
-        "<b>edge-1</b>  ✅\n"
-        '<a href="https://coolify.example/server/1">https://coolify.example/server/1</a>\n'
-        "\nDocker cleanup finished"
-    )
-
-
-def test_server_event_with_type_and_message_shows_both():
-    title, body = _format_message({
-        "server_uuid": "srv-9", "type": "BackupFailed", "message": "disk full",
-    })
-    assert title == "❌ srv-9: Backup Failed"
-    assert body == "<b>srv-9</b>  ❌\n<code>Backup Failed</code>\n\ndisk full"
-
-
 # ── Malformed request bodies ────────────────────────────────────────────────
 def test_project_webhook_with_invalid_json_dispatches_empty_payload(db, sent):
     p = _project(db, "badjson")
     bot = _bot(db, "badjson-ntfy", DestinationType.ntfy, ntfy_url="https://ntfy.example")
-    d = _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
+    _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
 
     r = TestClient(app).post(f"/webhook/{p.token}", content=b"{not json",
                              headers={"content-type": "application/json"})
 
     assert r.status_code == 200
-    assert r.json() == {"project": p.name, "results": [{"dest_id": d.id, "type": "ntfy", "ok": True}]}
+    assert r.json() == {"project": p.name, "queued": True}
     (args, kwargs), = sent["ntfy"]
     assert args[:3] == ("https://ntfy.example", "alerts", f"ℹ️ {p.name}: unknown")
 
@@ -172,13 +122,13 @@ def test_coolify_webhook_with_invalid_json_is_treated_as_empty_ping(db, sent):
 def test_project_webhook_with_non_object_json_dispatches_empty_payload(db, sent, body):
     p = _project(db, f"nonobj-{body.hex()}")
     bot = _bot(db, f"nonobj-ntfy-{body.hex()}", DestinationType.ntfy, ntfy_url="https://ntfy.example")
-    d = _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
+    _dest(db, p, DestinationType.ntfy, bot=bot, ntfy_topic="alerts")
 
     r = TestClient(app).post(f"/webhook/{p.token}", content=body,
                              headers={"content-type": "application/json"})
 
     assert r.status_code == 200
-    assert r.json() == {"project": p.name, "results": [{"dest_id": d.id, "type": "ntfy", "ok": True}]}
+    assert r.json() == {"project": p.name, "queued": True}
     (args, kwargs), = sent["ntfy"]
     assert args[:3] == ("https://ntfy.example", "alerts", f"ℹ️ {p.name}: unknown")
 
@@ -262,3 +212,43 @@ def test_legacy_inline_ntfy_destination(db, sent):
     assert args == ("https://ntfy.legacy", "old", "✅ api: finished",
                     "api  ✅ finished", "inline-ntfy-tok")
     assert kwargs == {}  # legacy path: plain text, no priority/tags/markdown
+
+
+def test_hostile_payload_reaches_every_channel_readably(db, sent):
+    """Telegram gets escaped HTML it can parse; every other channel gets the
+    original characters, never HTML entities."""
+    p = _project(db, "esc")
+    tg = _bot(db, "esc-tg", DestinationType.telegram, telegram_bot_token="tok")
+    nt = _bot(db, "esc-ntfy", DestinationType.ntfy, ntfy_url="https://ntfy.example")
+    mm = _bot(db, "esc-mm", DestinationType.mattermost, mattermost_url="https://mm", mattermost_token="t")
+    sl = _bot(db, "esc-slack", DestinationType.slack, slack_url="https://hooks.slack.example/x")
+    dc = _bot(db, "esc-discord", DestinationType.discord, discord_url="https://discord.example/x")
+    em = _bot(db, "esc-email", DestinationType.email, smtp_host="smtp.example", smtp_from="a@example.com")
+    _dest(db, p, DestinationType.telegram, bot=tg, telegram_chat_id="1")
+    _dest(db, p, DestinationType.ntfy, bot=nt, ntfy_topic="t")
+    _dest(db, p, DestinationType.mattermost, bot=mm, mattermost_channel_id="c")
+    _dest(db, p, DestinationType.slack, bot=sl)
+    _dest(db, p, DestinationType.discord, bot=dc)
+    _dest(db, p, DestinationType.email, bot=em, email_to="ops@example.com")
+
+    results = _dispatch(db, p, {
+        "event": "deployment_failed",
+        "application_name": "api",
+        "message": "Build error: exit code < 0 & retry",
+    })
+
+    assert all(r["ok"] for r in results) and len(results) == 6
+    (tg_args, _), = sent["telegram_detail"]
+    assert tg_args[2].endswith("\nBuild error: exit code &lt; 0 &amp; retry")
+    plain = "\nBuild error: exit code < 0 & retry"
+    (nt_args, _), = sent["ntfy"]
+    (mm_args, _), = sent["mattermost"]
+    (sl_args, _), = sent["slack"]
+    (dc_args, _), = sent["discord"]
+    (em_args, _), = sent["email"]
+    for text in (nt_args[3], mm_args[3], dc_args[1], em_args[8]):
+        assert text.endswith(plain)
+        assert "&lt;" not in text and "&amp;" not in text
+    # Slack is the exception: it requires &, < and > as entities and renders
+    # them as the original characters.
+    assert sl_args[1].endswith("\nBuild error: exit code &lt; 0 &amp; retry")

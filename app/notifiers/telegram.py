@@ -7,6 +7,7 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_API = "https://api.telegram.org"
 
+_GETME_CACHE_MAX = 50  # bot tokens cached at once; the oldest entry is evicted first
 _getme_cache: dict[str, tuple[dict, float]] = {}  # token -> (result, expires_monotonic)
 
 
@@ -51,7 +52,7 @@ async def get_me(bot_token: str) -> dict | None:
                 data = resp.json()
                 if data.get("ok"):
                     result = data["result"]
-                    if len(_getme_cache) >= 50:
+                    if len(_getme_cache) >= _GETME_CACHE_MAX:
                         oldest = min(_getme_cache, key=lambda k: _getme_cache[k][1])
                         del _getme_cache[oldest]
                     _getme_cache[bot_token] = (result, time.monotonic() + 60)

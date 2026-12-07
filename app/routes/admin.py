@@ -7,17 +7,17 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, selectinload
 
 from ..auth import can_edit, can_view, require_admin, require_user
+from ..config import get_settings
 from ..database import get_db
 from ..models import AuditLog, Bot, Destination, DestinationType, FilterMode, Project, User, new_project_token
 from ..notifiers import discord, mattermost, slack
 from ..notifiers import email as email_notifier
 from ..notifiers import telegram as telegram_notifier
+from ..security_log import AccessDenied
 from ..services import coolify_sync, settings_store, verification
 
 router = APIRouter()
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "..", "templates"))
-
-COOLIFY_INCOMING_TOKEN = os.environ.get("COOLIFY_INCOMING_TOKEN", "")
 
 
 def _safe_redirect(path: str, status_code: int = 303) -> RedirectResponse:
@@ -44,7 +44,7 @@ def _safe_redirect(path: str, status_code: int = 303) -> RedirectResponse:
 
 def _ensure_can_edit(user: User, owner_id: int | None) -> None:
     if not can_edit(user, owner_id):
-        raise HTTPException(status_code=403, detail="Not allowed for this resource")
+        raise AccessDenied("Not allowed for this resource", "not_owner", user)
 
 
 def _visible_bots(db: Session, user: User) -> list[Bot]:
@@ -74,7 +74,7 @@ def admin_index(
     return templates.TemplateResponse(request, "index.html", {
         "projects": projects,
         "coolify_sync_enabled": coolify_sync.is_configured(),
-        "coolify_incoming_token": COOLIFY_INCOMING_TOKEN,
+        "coolify_incoming_token": get_settings().coolify_incoming_token,
         "user": user,
     })
 
@@ -156,7 +156,7 @@ async def destination_add(
         raise HTTPException(status_code=400, detail="bot not found")
     # May only attach bots you are allowed to use (own or global; admin: any).
     if not can_view(user, bot.owner_id, bot.visibility):
-        raise HTTPException(status_code=403, detail="Not allowed to use this bot")
+        raise AccessDenied("Not allowed to use this bot", "bot_not_usable", user)
 
     if bot.type == DestinationType.telegram and not telegram_chat_id.strip():
         raise HTTPException(status_code=400, detail="telegram_chat_id required for Telegram bot")
@@ -189,7 +189,10 @@ async def destination_add(
                 if not vbot_token:
                     raise HTTPException(
                         status_code=400,
-                        detail="Verification bot not configured — go to Settings and set a token, or use numeric chat ID",
+                        detail=(
+                            "Verification bot not configured — go to Settings and set a token, "
+                            "or use numeric chat ID"
+                        ),
                     )
                 dest = Destination(
                     project_id=project_id,
@@ -214,7 +217,10 @@ async def destination_add(
         if not mm_channel_id:
             raise HTTPException(
                 status_code=400,
-                detail="Could not resolve Mattermost target — check @user/channel name, the bot's team, and token permissions.",
+                detail=(
+                    "Could not resolve Mattermost target — check @user/channel name, "
+                    "the bot's team, and token permissions."
+                ),
             )
 
     dest = Destination(
@@ -243,7 +249,7 @@ async def destination_add(
     if bot.type == DestinationType.mattermost and dest.mattermost_channel_id:
         ok = await mattermost.send(bot.mattermost_url, bot.mattermost_token, dest.mattermost_channel_id, _TEST_MD)
     elif bot.type == DestinationType.slack and bot.slack_url:
-        ok = await slack.send(bot.slack_url, _TEST_MD)
+        ok = await slack.send(bot.slack_url, _TEST_MD.replace("**", "*"))  # Slack mrkdwn bold
     elif bot.type == DestinationType.discord and bot.discord_url:
         ok = await discord.send(bot.discord_url, _TEST_MD)
     elif bot.type == DestinationType.email and bot.smtp_host and bot.smtp_from and dest.email_to:
@@ -278,7 +284,7 @@ def destination_set_filter(
     try:
         dest.filter_mode = FilterMode(filter_mode) if filter_mode != "inherit" else None
     except ValueError:
-        raise HTTPException(status_code=400, detail="invalid filter_mode")
+        raise HTTPException(status_code=400, detail="invalid filter_mode") from None
     db.commit()
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
@@ -400,7 +406,7 @@ def project_set_filter(
     try:
         p.filter_mode = FilterMode(filter_mode)
     except ValueError:
-        raise HTTPException(status_code=400, detail="invalid filter_mode")
+        raise HTTPException(status_code=400, detail="invalid filter_mode") from None
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -588,7 +594,7 @@ def bot_create(
     try:
         dtype = DestinationType(bot_type)
     except ValueError:
-        raise HTTPException(status_code=400, detail="invalid type")
+        raise HTTPException(status_code=400, detail="invalid type") from None
     if db.query(Bot).filter(Bot.name == name).first():
         raise HTTPException(status_code=400, detail="name already exists")
     bot = Bot(
@@ -776,7 +782,9 @@ async def destination_verify_poll(
 
             # Test message from the actual notification bot
             if dest.bot and dest.bot.telegram_bot_token:
-                return await _test_and_redirect(db, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}")
+                return await _test_and_redirect(
+                    db, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}"
+                )
             return _safe_redirect(f"/admin/projects/{dest.project_id}?saved=1")
 
     return _safe_redirect(f"/admin/destinations/{dest_id}/verify?code={code}&not_found=1")

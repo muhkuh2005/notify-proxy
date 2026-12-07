@@ -1,0 +1,9 @@
+{
+  "success": true,
+  "message": "Docker cleanup job succeeded",
+  "event": "docker_cleanup_success",
+  "server_name": "worker-1",
+  "server_uuid": "srv-uuid-0001",
+  "cleanup_message": "Removed 12 unused images, freed 3.4 GB",
+  "url": "https://coolify.example.com/server/srv-uuid-0001"
+}

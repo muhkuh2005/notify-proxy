@@ -10,7 +10,10 @@ on:
 
 concurrency:
   group: build-deploy-${{ github.ref_name }}
-  cancel-in-progress: true
+  # Queue instead of cancel: a newer push may fail CI and never rebuild, so an
+  # older run must not be cut off after it pushed :main but before it attested
+  # and deployed that image. Only the newest pending run is kept.
+  cancel-in-progress: false
 
 env:
   REGISTRY_URL: ${{ secrets.REGISTRY_URL }}
@@ -21,8 +24,17 @@ env:
   GHCR_IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  ci:
+    name: CI
+    # Lint and tests for exactly this commit; build, attest and deploy wait for them.
+    if: github.repository == 'muhkuh2005/notify-proxy'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build notify-proxy
+    needs: [ci]
     # Skip on forks: build/deploy needs registry + Coolify secrets the fork won't have.
     if: github.repository == 'muhkuh2005/notify-proxy'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
@@ -43,6 +55,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.sha.outputs.sha }}
+
+      - name: Expose GitHub Actions runtime token
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
 
       - name: Set up BuildKit
         run: docker buildx create --use --name builder 2>/dev/null || docker buildx use builder
@@ -67,14 +82,12 @@ jobs:
           set -euo pipefail
           SHA="${{ steps.sha.outputs.sha }}"
           IMAGE_REPO="${{ env.REGISTRY_URL }}/notify-proxy"
-          CACHE_DIR=/var/cache/buildkit/notify-proxy
           METADATA_FILE="${RUNNER_TEMP}/build-metadata.json"
-          mkdir -p "${CACHE_DIR}"
 
           docker buildx build \
             --platform linux/amd64 \
-            --cache-from "type=local,src=${CACHE_DIR}" \
-            --cache-to "type=local,dest=${CACHE_DIR},mode=max" \
+            --cache-from "type=gha,scope=notify-proxy" \
+            --cache-to "type=gha,scope=notify-proxy,mode=max,ignore-error=true" \
             --build-arg "SOURCE_COMMIT=${SHA}" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --metadata-file "${METADATA_FILE}" \
@@ -167,7 +180,7 @@ jobs:
     needs: [build]
     if: github.repository == 'muhkuh2005/notify-proxy'
     runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Trigger Coolify Deployment

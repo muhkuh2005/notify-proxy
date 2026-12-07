@@ -28,7 +28,7 @@ Open <http://localhost:8000/admin> and log in as `ADMIN_USER` / `ADMIN_PASSWORD`
 
 ### Prebuilt image
 
-Every push to `main` publishes the image to the GitHub Container Registry as `ghcr.io/muhkuh2005/notify-proxy:main` and `ghcr.io/muhkuh2005/notify-proxy:<commit-sha>` (linux/amd64). Each image carries two signed attestations: SLSA build provenance and a CycloneDX SBOM. Verify both with the GitHub CLI before you run an image:
+Every push to `main` that passes lint and tests publishes the image to the GitHub Container Registry as `ghcr.io/muhkuh2005/notify-proxy:main` and `ghcr.io/muhkuh2005/notify-proxy:<commit-sha>` (linux/amd64). Each image carries two signed attestations: SLSA build provenance and a CycloneDX SBOM. Verify both with the GitHub CLI before you run an image:
 
 ```bash
 gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:main --repo muhkuh2005/notify-proxy
@@ -39,6 +39,10 @@ gh attestation verify oci://ghcr.io/muhkuh2005/notify-proxy:main --repo muhkuh20
 The SBOM is also attached to each workflow run as an artifact.
 
 `docker-compose.yaml` is the production deployment for Coolify: it pulls a prebuilt image (`NOTIFY_PROXY_IMAGE`), joins the external `coolify` network and publishes no host port. It does not work on a plain Docker host without changes.
+
+The container runs hardened: as the unprivileged user `10001:10001`, with a read-only root filesystem (only `/data` and a `/tmp` tmpfs are writable), all capabilities dropped, `no-new-privileges` and a 256 MiB memory limit. uvicorn runs without an access log, because it would record the webhook token from the URL path.
+
+> **Upgrading an existing deployment:** images before this change ran as root, so the files in the `data` volume belong to root. Hand them to the new user once before the first start, e.g. `docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data`.
 
 > The app **refuses to boot** if `ADMIN_PASSWORD` is unset or still `changeme`. Set a strong one.
 
@@ -52,9 +56,10 @@ All configuration is via environment variables:
 | `ADMIN_PASSWORD` | **yes** | — | Admin UI password; app won't start if unset/`changeme` |
 | `DATABASE_URL` | no | `sqlite:////data/notify-proxy.db` | SQLAlchemy database URL |
 | `TOKEN_ENCRYPTION_KEY` | no | — | Fernet key; encrypts secret columns (tokens, webhook URLs, SMTP pw) at rest |
-| `RATELIMIT_ENABLED` | no | `true` | In-memory per-IP rate limiting on login + webhooks |
-| `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and IP on `/login` and `/auth/*` |
-| `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and IP on `/webhook/*` |
+| `RATELIMIT_ENABLED` | no | `true` | In-memory [rate limiting](#rate-limiting) per client address on login, webhooks and failed Basic logins |
+| `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and client on `/login` and `/auth/*`; also failed Basic logins per minute and client |
+| `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and client on `/webhook/*` |
+| `TRUSTED_PROXIES` | no | loopback + private ranges | Comma list of reverse-proxy addresses/networks whose `X-Forwarded-For` names the client, or `none`; see [Rate limiting](#rate-limiting) |
 | `NOTIFY_RETRY_ATTEMPTS` | no | `3` | Send attempts per notification (exponential backoff) |
 | `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` |
 | `COOLIFY_BASE_URL` | no | — | Coolify instance URL, enables "Sync from Coolify" |
@@ -64,7 +69,7 @@ All configuration is via environment variables:
 | `NOTIFY_PROXY_IMAGE` | no | `ghcr.io/your-org/notify-proxy:main` | Image reference used by `docker-compose.yaml` |
 | `OAUTH_ENABLED_PROVIDERS` | no | — | Comma list of `github`, `microsoft`, `google`, `gitlab` and names of generic OIDC providers. When set, OAuth replaces Basic Auth |
 | `SESSION_SECRET` | with OAuth | — | Long random string signing the session cookie (required in OAuth mode) |
-| `BASE_URL` | with OAuth | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback` |
+| `BASE_URL` | with OAuth; recommended behind a proxy that rewrites `Host` | — | Public URL; OAuth redirect = `{BASE_URL}/auth/{provider}/callback`; also an accepted `Origin` for [cross-site checks](#cross-site-requests) |
 | `OAUTH_ADMIN_EMAILS` | no | — | Emails auto-promoted to admin; if empty, the **first** login becomes admin |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | for GitHub | — | GitHub OAuth app credentials |
 | `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | for MS | — | Entra/Azure AD app credentials |
@@ -174,26 +179,90 @@ Security requirements (operator responsibility):
   `authResponseHeaders` of the `forwardAuth` middleware). On a route excluded
   from forward auth, client headers reach the app unchanged from a trusted
   address. Exclude only `/webhook/*` and `/health`: they do not read the headers.
-- uvicorn rewrites the client address from `X-Forwarded-For` only for peers in
-  `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Leave it at the default, otherwise
-  the app no longer sees the proxy address and proxy login fails.
+- Proxy login checks the TCP peer address, never `X-Forwarded-For`: the image runs
+  uvicorn with `--no-proxy-headers`, so `FORWARDED_ALLOW_IPS` has no effect.
+  `X-Forwarded-For` only decides the client address for rate limiting, and only
+  from `TRUSTED_PROXIES` (see [Rate limiting](#rate-limiting)). That list does
+  not grant login rights; in a forward-auth setup both name the same proxy.
 - Coolify cannot log in, so `/webhook/*` and `/health` must bypass forward auth.
 - Authentik users can change their own email, so the header email is unverified
   unless you set `PROXY_AUTH_TRUST_EMAIL=true`.
-- State-changing requests (POST) with a cross-site `Sec-Fetch-Site` or a foreign
-  `Origin` are rejected with 403, because the proxy's login cookie is sent with
-  every request.
+- Cross-site protection applies to proxy login as to every other mode (see
+  [Cross-site requests](#cross-site-requests)).
 
 Proxy-only mode needs neither `SESSION_SECRET` nor `ADMIN_PASSWORD`.
+
+### Cross-site requests
+
+Browsers send Basic credentials and the proxy's login cookie with requests that
+another site triggers, and the OAuth session cookie (`SameSite=Lax`) with
+requests from sibling subdomains. In every auth mode, a state-changing request
+(`POST` and any other method but `GET`, `HEAD`, `OPTIONS`) to the admin UI is
+therefore rejected with 403 when its `Sec-Fetch-Site` is not `same-origin` or
+`none`, or, without that header, when its `Origin` matches neither the `Host`
+header nor `BASE_URL`. Requests without either header (scripts, `curl`) are not
+browsers and pass. `/webhook/*` and `/health` are not checked. GET requests are
+not checked either, including `/logout` and starting a destination verification.
+Each rejection is logged as a warning with the `Sec-Fetch-Site`, `Origin` and
+`Host` values.
+
+Browsers send `Sec-Fetch-Site` only to HTTPS (and localhost) origins. Over plain
+HTTP the `Origin` check decides, so behind a reverse proxy either forward the
+original `Host` header (Traefik and Caddy do by default) or set `BASE_URL` to
+the public URL. A `Referrer-Policy: no-referrer` header makes browsers send
+`Origin: null` on plain HTTP, which is rejected.
+
+## Rate limiting
+
+In-memory, per process, lost on restart (several replicas would each allow the
+full limit). All limits use a sliding 60-second window per client address:
+
+| What | Limit | Setting |
+|---|---|---|
+| Requests to `/login` and `/auth/*` (one bucket) | 10 per minute | `RATELIMIT_LOGIN_PER_MIN` |
+| Requests to `/webhook/*` | 120 per minute | `RATELIMIT_WEBHOOK_PER_MIN` |
+| Failed HTTP Basic logins (wrong user or password) on the admin UI | 10 per minute | `RATELIMIT_LOGIN_PER_MIN` |
+
+Over the limit the app answers `429 {"detail": "rate limit exceeded"}`. For
+Basic auth this happens before the password is checked, so a correct password
+from a limited client is refused too, until its failures are older than a
+minute. Requests without credentials and successful logins are never counted,
+so a logged-in admin is never throttled. `RATELIMIT_ENABLED=false` switches all
+of it off.
+
+**No account lockout.** The limit belongs to the client address (IPv6: its
+`/64`), never to the user name: an attacker can only use up their own
+address's attempts, and the admin can still log in from anywhere else. Clients
+behind one address (NAT, or every client when `TRUSTED_PROXIES` is wrong for
+the deployment) share it.
+
+**Client address.** The TCP peer, unless the peer is in `TRUSTED_PROXIES` and
+sends `X-Forwarded-For`; then the right-most entry that is not itself a trusted
+proxy. Every entry must be an IP address; otherwise the peer address is used.
+The default trusts loopback and the private ranges
+(`127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7`), which
+fits a reverse proxy on a Docker network with no setting. Its limit: any peer
+with a private address (another container on a shared Docker network, a LAN
+host when the port is published) can still choose its address. To close that,
+set the proxy's exact address or subnet, e.g. for the Coolify network
+`docker network inspect coolify --format '{{(index .IPAM.Config 0).Subnet}}'`.
+Behind a proxy with a public address, list that address. `none` trusts no one.
+The proxy must replace a client-sent `X-Forwarded-For` or append to it (Traefik
+replaces it by default). An invalid entry stops the app at boot. Headers from a
+peer outside the list are ignored, with one warning per process
+(`Ignoring X-Forwarded-For from <peer>: not in TRUSTED_PROXIES`); if it names
+your proxy, add the proxy to `TRUSTED_PROXIES`.
 
 ## Endpoints
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Health check (`{"status":"ok"}`) |
-| `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
-| `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
+| `GET` | `/health` | Health check: queries the `projects` table and, for a SQLite file (over its own connection), takes the write lock and rolls back without changing data; `200 {"status":"ok"}`, also while another writer holds the lock, or `503 {"status":"error"}` when the database cannot be opened, read or written, e.g. a read-only file (error class and SQLite error name in the server log) |
+| `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN`, otherwise `404`. Answers as soon as the project is resolved and sends the notifications in the background: `200 {"routed": true, "project": "<name>", "queued": true}`; `200 {"routed": false, "reason": "..."}` for an empty Coolify ping or when no project matches and no default is set |
+| `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page); unknown token `404`. Sends the notifications in the background and answers `200 {"project": "<name>", "queued": true}` |
 | `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth/proxy login when enabled) |
+
+`"queued": true` means accepted, not delivered. The webhook response carries no per-destination results; failed or dropped sends are logged on the server. Notifications still queued when the process stops are lost.
 
 ### Wiring up Coolify
 
@@ -204,6 +273,10 @@ https://<your-host>/webhook/coolify/<COOLIFY_INCOMING_TOKEN>
 ```
 
 Then open the admin UI, **Sync from Coolify**, and attach Telegram/ntfy destinations to each project.
+
+## Deployment
+
+The production setup (Coolify application, pipeline secrets and variables, deploy flow, rollback to a commit image, token rotation, backup) is documented in [docs/deployment.md](docs/deployment.md).
 
 ## Tech stack
 
@@ -225,6 +298,7 @@ make lint      # ruff, as in CI
 - **Set `COOLIFY_INCOMING_TOKEN`.** The `/webhook/coolify/{token}` endpoint is only enabled when this token is configured; requests must include it. Leave it unset and the endpoint stays disabled (returns 404).
 - **Set `TOKEN_ENCRYPTION_KEY`.** Without it, bot tokens, webhook URLs and SMTP passwords are stored as plaintext in the SQLite database. Either way, protect the `/data` volume and keep the database off shared storage.
 - **Put the admin UI behind TLS** (reverse proxy). HTTP Basic Auth sends credentials in every request.
+- **Check `TRUSTED_PROXIES`** when the app is behind a reverse proxy with a public address or shares a Docker network with untrusted containers; see [Rate limiting](#rate-limiting).
 
 ## License
 

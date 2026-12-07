@@ -4,8 +4,42 @@ testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py312"
+# Measured on app/ and tests/ before this limit was set: 120 flagged 7 lines
+# (wrapped by hand), 100 would flag 125 and 88 would flag 358, which only a
+# repo-wide reformat could fix.
+line-length = 120
 
 [tool.ruff.lint]
-# Pyflakes only for now: real defects (unused imports/variables, undefined
-# names). Style rules and `ruff format` need a repo-wide reformat first.
-select = ["F"]
+# Pyflakes, pycodestyle errors/warnings, bugbear, isort and pyupgrade, plus
+# magic-value comparisons in application code. `ruff format` is not applied
+# repo-wide (it would rewrite most lines and break git blame).
+select = ["F", "E", "W", "B", "I", "UP", "PLR2004"]
+
+[tool.ruff.lint.flake8-bugbear]
+# B008 stays on for real call-in-default bugs; FastAPI's `Depends(...)` and
+# `Form(...)` defaults are the framework's idiom and are exempt.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Form"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert against literal expected values; naming each one hides intent.
+"tests/**" = ["PLR2004"]
+# The background-dispatch rework (PR #47) rewrites the import block, `_dispatch`
+# (lambda send factories, E731; `zip` over the gather results, B905) and
+# `receive_coolify_webhook` (two long log lines, E501). Fixing them here would
+# only create merge conflicts; drop this entry and fix the remaining hits once
+# #47 has landed.
+"app/routes/webhook.py" = ["E731", "E501", "I001", "B905"]
+
+# For the `alembic` CLI only (writing new revisions, see CONTRIBUTING.md). The
+# app itself builds its Alembic config in app/migrations/__init__.py, because
+# the Docker image does not contain this file.
+[tool.alembic]
+script_location = "%(here)s/app/migrations"
+prepend_sys_path = ["."]
+
+# Sort the imports of every generated revision (autogenerate adds some).
+[[tool.alembic.post_write_hooks]]
+name = "ruff"
+type = "module"
+module = "ruff"
+options = "check --select I --fix REVISION_SCRIPT_FILENAME"
