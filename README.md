@@ -60,7 +60,7 @@ All configuration is via environment variables:
 | `RATELIMIT_LOGIN_PER_MIN` | no | `10` | Requests per minute and IP on `/login` and `/auth/*` |
 | `RATELIMIT_WEBHOOK_PER_MIN` | no | `120` | Requests per minute and IP on `/webhook/*` |
 | `NOTIFY_RETRY_ATTEMPTS` | no | `3` | Send attempts per notification (exponential backoff) |
-| `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING`. `docker-compose.yaml` pins `INFO`: at `DEBUG` the app logs whole payloads |
+| `LOG_LEVEL` | no | `INFO` | `DEBUG` / `INFO` / `WARNING` |
 | `COOLIFY_BASE_URL` | no | — | Coolify instance URL, enables "Sync from Coolify" |
 | `COOLIFY_TOKEN` | no | — | Coolify API token (for sync) |
 | `COOLIFY_INCOMING_TOKEN` | no | — | Shared token Coolify must include in the webhook URL |

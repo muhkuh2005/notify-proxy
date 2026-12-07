@@ -17,8 +17,7 @@ services:
       - data:/data
     environment:
       DATABASE_URL: sqlite:////data/notify-proxy.db
-      # Pinned: at DEBUG the app logs whole payloads.
-      LOG_LEVEL: INFO
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       ADMIN_USER: ${ADMIN_USER}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       COOLIFY_BASE_URL: ${COOLIFY_BASE_URL:-}
