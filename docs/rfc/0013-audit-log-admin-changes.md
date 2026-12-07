@@ -170,15 +170,18 @@ validation (400/403/404) writes nothing.
 
 **Page** `GET /admin/audit?page=<int ≥ 1, default 1>`, guard `require_admin`
 (403 for non-admins via `AccessDenied`, 403 for blocked admins, 401 without
-Basic credentials), `page < 1` or not an integer → 422 (FastAPI `Query(ge=1)`).
+Basic credentials), `page < 1`, `page > 1000000` or not an integer → 422
+(FastAPI `Query(ge=1, le=1_000_000)`; without the upper bound a huge number
+overflows SQLite's 64-bit OFFSET and the page answers 500).
 50 rows per page ordered by `id` descending (the insert order; `created_at`
 can tie). Columns: When (`%Y-%m-%d %H:%M:%S UTC`), Who (actor, `#actor_id`
 when set), Action, Target (`target_type`, name, `#target_id` when set), Fields
 (`detail`). "← Newer" links to `page-1` when `page > 1`, "Older →" to `page+1`
 when a 51st row exists (query with `limit(51)`). An empty page shows "No
 entries." The template extends `base.html`, uses only existing CSS classes and
-contains no `<script>` and no `style` attribute, so it needs nothing beyond
-`default-src 'self'` of the CSP in `app/security_headers.py`. Jinja
+contains no `<script>` and no `style` attribute, so it keeps working when the
+`'unsafe-inline'` sources of the CSP in `app/security_headers.py` (still
+needed by older templates) are dropped. Jinja
 autoescaping encodes all values.
 
 Example row as rendered (fake values):
@@ -391,7 +394,7 @@ of `tests/test_security_log.py` with
     filter is unchanged → `test_row_and_change_share_one_transaction`
 11. **Given** 51 rows, **when** an admin opens `/admin/audit`, **then** 200, the
     newest 50 newest-first with "Older →" and no "Newer"; `?page=2` shows the
-    oldest row with "← Newer"; `?page=0` → 422; the nav of an admin page shows
+    oldest row with "← Newer"; `?page=0` and `?page=99999999999999999999` → 422; the nav of an admin page shows
     `href="/admin/audit"`, a non-admin's does not →
     `test_audit_page_lists_newest_first_and_paginates`
 12. **Given** OAuth, **when** an approved non-admin or a blocked admin opens
