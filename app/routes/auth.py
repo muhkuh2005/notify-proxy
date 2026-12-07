@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from .. import auth
+from .. import auth, security_log
 from ..config import get_settings
 from ..database import get_db
 from ..models import User
@@ -160,11 +160,16 @@ async def _read_profile(client, provider: str, token) -> _Profile:
 
 
 def _start_session(request: Request, user: User) -> RedirectResponse:
+    label = user.email or user.name or user.provider_sub
     if user.status == "blocked":
         request.session.clear()
+        security_log.log_event(logging.WARNING, "auth.login_denied", request, provider=user.provider,
+                               reason="blocked", user_id=user.id, user=label)
         return RedirectResponse(url="/login?error=blocked", status_code=303)
 
     request.session["uid"] = user.id
+    security_log.log_event(logging.INFO, "auth.login_success", request, provider=user.provider,
+                           user_id=user.id, user=label, status=user.status)
     if user.is_approved:
         return RedirectResponse(url="/admin", status_code=303)
     return RedirectResponse(url="/pending", status_code=303)
@@ -182,10 +187,14 @@ async def oauth_callback(provider: str, request: Request, db: Session = Depends(
         token = await client.authorize_access_token(request)
     except Exception as exc:
         logger.warning("oauth callback failed for %s: %s", provider, exc)
+        security_log.log_event(logging.WARNING, "auth.login_failure", request, provider=provider,
+                               reason="callback_error")
         return RedirectResponse(url="/login?error=auth", status_code=303)
 
     profile = await _read_profile(client, provider, token)
     if not profile.sub:
+        security_log.log_event(logging.WARNING, "auth.login_failure", request, provider=provider,
+                               reason="no_subject")
         return RedirectResponse(url="/login?error=userinfo", status_code=303)
 
     user = auth.upsert_user(db, provider, profile.sub, profile.email, profile.name, profile.email_verified)

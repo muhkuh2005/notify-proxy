@@ -68,7 +68,9 @@ def _mk_user(db, sub, role="user", status="approved", email=None, name=None) -> 
 
 
 def _req(session=None):
-    return types.SimpleNamespace(session=session if session is not None else {})
+    # No peer, headers or matched route (read by security_log.log_event).
+    return types.SimpleNamespace(session=session if session is not None else {},
+                                 client=None, headers={}, scope={})
 
 
 def _basic(user=None, password=None) -> HTTPBasicCredentials:

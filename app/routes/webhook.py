@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 
+from .. import security_log
 from ..config import get_settings
 from ..database import SessionLocal, get_db
 from ..models import Destination, DestinationType, FilterMode, Project
@@ -348,6 +349,7 @@ async def receive_webhook(token: str, request: Request, background_tasks: Backgr
                           db: Session = Depends(get_db, scope="function")):
     project = db.query(Project).filter(Project.token == token).first()
     if not project:
+        security_log.log_event(logging.WARNING, "webhook.unknown_token", request)
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)
@@ -602,6 +604,7 @@ async def receive_coolify_webhook(token: str, request: Request, background_tasks
     if not incoming_token or not secrets.compare_digest(
             token.encode("utf-8", "surrogateescape"),
             incoming_token.encode("utf-8", "surrogateescape")):
+        security_log.log_event(logging.WARNING, "webhook.unknown_token", request)
         raise HTTPException(status_code=404, detail="unknown token")
 
     payload = await _read_json_object(request)

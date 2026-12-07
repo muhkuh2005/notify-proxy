@@ -33,7 +33,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy.orm import Session
 
-from . import ratelimit
+from . import ratelimit, security_log
 from .client_address import client_ip
 from .config import env_flag, get_settings
 from .database import get_db
@@ -275,11 +275,17 @@ def _check_basic(request: Request, credentials: HTTPBasicCredentials | None) -> 
     )
     settings = get_settings()
     if credentials is None or not settings.admin_password:
+        security_log.log_event(logging.WARNING, "auth.basic_failure", request,
+                               reason="no_credentials" if credentials is None else "bad_credentials",
+                               user=credentials and credentials.username)
         raise unauthorized  # not a login attempt: not counted
     limited = ratelimit.enabled()
     if limited:
         ip, now = client_ip(request), time.monotonic()
         if ratelimit.basic_login_limited(ip, now):
+            if ratelimit.basic_first_denial(ip, now):
+                security_log.log_event(logging.WARNING, "ratelimit.exceeded", request,
+                                       bucket="basic", limit=settings.ratelimit_login_per_min)
             # No WWW-Authenticate: the browser shows this instead of a new prompt.
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="rate limit exceeded")
     ok_user = _secrets.compare_digest(credentials.username.encode(), settings.admin_user.encode())
@@ -287,6 +293,8 @@ def _check_basic(request: Request, credentials: HTTPBasicCredentials | None) -> 
     if not (ok_user and ok_pass):
         if limited:
             ratelimit.record_basic_failure(ip, now)
+        security_log.log_event(logging.WARNING, "auth.basic_failure", request,
+                               reason="bad_credentials", user=credentials.username)
         raise unauthorized
     return _basic_admin()
 
@@ -371,10 +379,6 @@ def _is_own_origin(origin: str, host: str) -> bool:
     return bool(base_url) and _endpoint(base_url) == own
 
 
-def _for_log(value: str | None) -> str:
-    return (value or "")[:200].replace("\r", "").replace("\n", "")
-
-
 def reject_cross_site(request: Request) -> None:
     """403 for a cross-site state-changing request, in every auth mode.
 
@@ -389,18 +393,25 @@ def reject_cross_site(request: Request) -> None:
     logger.warning(
         "Rejected cross-site request: Sec-Fetch-Site=%r Origin=%r Host=%r BASE_URL set=%s. "
         "If this was your own admin page behind a proxy that rewrites Host, set BASE_URL to the public URL.",
-        _for_log(headers.get("sec-fetch-site")), _for_log(headers.get("origin")),
-        _for_log(headers.get("host")), bool(get_settings().base_url),
+        security_log.for_log(headers.get("sec-fetch-site")), security_log.for_log(headers.get("origin")),
+        security_log.for_log(headers.get("host")), bool(get_settings().base_url),
     )
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request rejected")
 
 
 def _proxy_user(request: Request, db: Session) -> User | None:
-    """The user the trusted proxy asserts, created or updated on the fly."""
-    if not _from_trusted_proxy(request):
-        return None
+    """The user the trusted proxy asserts, created or updated on the fly.
+
+    An identity header from an untrusted peer logs auth.login_failure; a
+    created or changed user record logs auth.login_success (RFC 0011).
+    """
     settings = get_settings()
     sub = _header(request, settings.proxy_auth_uid_header)
+    if not _from_trusted_proxy(request):
+        if sub:
+            security_log.log_event(logging.WARNING, "auth.login_failure", request,
+                                   provider=PROXY_PROVIDER, reason="untrusted_peer", user=sub)
+        return None
     if not sub:
         return None
     email = _header(request, settings.proxy_auth_email_header)
@@ -413,7 +424,10 @@ def _proxy_user(request: Request, db: Session) -> User | None:
     # Skip the write when nothing changed (upsert_user never clears a field).
     if u is not None and not promotion_due and email in (None, u.email) and name in (None, u.name):
         return u
-    return upsert_user(db, PROXY_PROVIDER, sub, email, name, email_verified=settings.proxy_auth_trust_email)
+    u = upsert_user(db, PROXY_PROVIDER, sub, email, name, email_verified=settings.proxy_auth_trust_email)
+    security_log.log_event(logging.INFO, "auth.login_success", request, provider=PROXY_PROVIDER,
+                           user_id=u.id, user=u.email or u.name or u.provider_sub, status=u.status)
+    return u
 
 
 def _session_user(request: Request, db: Session) -> User | None:
@@ -431,6 +445,11 @@ def _session_user(request: Request, db: Session) -> User | None:
 
 def _redirect(path: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_303_SEE_OTHER, headers={"Location": path})
+
+
+def _log_blocked(request: Request, u: User) -> None:
+    security_log.log_event(logging.WARNING, "auth.login_denied", request, provider=u.provider,
+                           reason="blocked", user_id=u.id, user=u.email or u.name or u.provider_sub)
 
 
 # ── FastAPI dependencies ────────────────────────────────────────────────────
@@ -462,6 +481,7 @@ def require_user(
     if u is None:
         raise _redirect("/login")
     if u.status == "blocked":
+        _log_blocked(request, u)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account blocked")
     if u.is_approved:
         return u
@@ -480,9 +500,10 @@ def require_admin(
     if u is None:
         raise _redirect("/login")
     if u.status == "blocked":
+        _log_blocked(request, u)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account blocked")
     if not u.is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
+        raise security_log.AccessDenied("Admin only", "admin_only", u)
     return u
 
 
