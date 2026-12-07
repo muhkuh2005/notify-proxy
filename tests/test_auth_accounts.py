@@ -255,3 +255,9 @@ def test_users_page_basic_mode_requires_admin_credentials(db, client):
     assert client.get("/admin/users").status_code == 401
     r = client.get("/admin/users", auth=(get_settings().admin_user, get_settings().admin_password))
     assert r.status_code == 200
+
+
+def test_users_page_shows_the_admin_navigation(db, client):
+    r = client.get("/admin/users", auth=(get_settings().admin_user, get_settings().admin_password))
+    for href in ("/admin/settings", "/admin/users", "/admin/audit", "/admin/projects/new"):
+        assert f'href="{href}"' in r.text

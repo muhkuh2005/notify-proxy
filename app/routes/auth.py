@@ -209,7 +209,7 @@ def users_list(
     admin: User = Depends(auth.require_admin),
 ):
     users = db.query(User).order_by(User.created_at).all()
-    return templates.TemplateResponse(request, "users.html", {"users": users, "me": admin})
+    return templates.TemplateResponse(request, "users.html", {"users": users, "me": admin, "user": admin})
 
 
 def _admin_count(db: Session) -> int:
