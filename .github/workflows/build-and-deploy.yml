@@ -57,7 +57,7 @@ jobs:
           ref: ${{ steps.sha.outputs.sha }}
 
       - name: Expose GitHub Actions runtime token
-        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4
+        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
 
       - name: Set up BuildKit
         run: docker buildx create --use --name builder 2>/dev/null || docker buildx use builder
