@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | `accepted` |
+| Status | `implemented` |
 | Author | muhkuh2005 |
 | Created | 2026-12-07 |
 | Updated | 2026-12-07 |
@@ -262,6 +262,7 @@ nothing derives from it.
 | `tests/test_audit_log.py` | new: acceptance criteria 1–16 |
 | `tests/test_migrations.py` | acceptance criteria 17, 18 |
 | `tests/test_admin_routes.py`, `tests/test_admin_workflows.py`, `tests/test_coolify_sync.py` | follow the new columns and the `sync_projects` signature |
+| `tests/test_admin_routes.py`, `tests/test_authz.py`, `tests/test_dispatch.py`, `tests/test_security_log.py`, `tests/test_coolify_sync.py` | their table-wiping fixtures also wipe `audit_log` (the routes now write rows, and ids are reused) |
 
 ### 3.5 Constraints and invariants
 
@@ -430,7 +431,7 @@ The existing model/migration checks (`test_empty_database_gets_exactly_the_model
 
 Checklist for the PR that implements this RFC:
 
-- [ ] Acceptance criteria above are covered by tests
+- [x] Acceptance criteria above are covered by tests
 - [ ] Screenshots vorher/nachher angehaengt (project page and navigation before;
       project page and `/admin/audit` after; 1280x800; the app has one theme)
 
@@ -488,3 +489,4 @@ page, one row per Coolify sync, same transaction).
 | Date | Change |
 |---|---|
 | 2026-12-07 | Created, status `accepted` (owner decisions 1–8) |
+| 2026-12-07 | Corrected to the code: `detail` of row 27/AC 5 in mapper order (`enabled,telegram_chat_id`); 0003 upgrade skips a table already in the new shape (create_all databases); page number capped at 1000000 (SQLite OFFSET overflow answered 500); CSP wording; test fixtures that wipe `audit_log`. Status `implemented` |
