@@ -178,7 +178,9 @@ can tie). Columns: When (`%Y-%m-%d %H:%M:%S UTC`), Who (actor, `#actor_id`
 when set), Action, Target (`target_type`, name, `#target_id` when set), Fields
 (`detail`). "← Newer" links to `page-1` when `page > 1`, "Older →" to `page+1`
 when a 51st row exists (query with `limit(51)`). An empty page shows "No
-entries." The template extends `base.html`, uses only existing CSS classes and
+entries." The template extends `base.html`, uses existing CSS classes plus one new rule
+`.nowrap { white-space: nowrap; }` in `app/static/style.css` (keeps the When cell on
+one line at 1280 px) and
 contains no `<script>` and no `style` attribute, so it keeps working when the
 `'unsafe-inline'` sources of the CSP in `app/security_headers.py` (still
 needed by older templates) are dropped. Jinja
@@ -257,6 +259,7 @@ nothing derives from it.
 | `app/auth.py` | `upsert_user` records `user.created` / `user.promoted` before its commit (`flush()` for the new id) |
 | `app/services/coolify_sync.py` | `sync_projects(db, actor: User)` records `coolify.synced` before its commit |
 | `app/templates/audit.html` | new page |
+| `app/static/style.css` | `.nowrap` for the When cell of the audit page |
 | `app/templates/base.html` | nav link "Audit" for admins |
 | `app/templates/project_edit.html` | unchanged markup (reads `a.actor`, `a.action`, `a.created_at`) |
 | `tests/test_audit_log.py` | new: acceptance criteria 1–16 |
