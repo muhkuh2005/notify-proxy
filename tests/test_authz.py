@@ -31,8 +31,8 @@ def db():
 
 
 @pytest.fixture
-def oauth_on(monkeypatch):
-    monkeypatch.setattr(auth, "ENABLED_PROVIDERS", ["github"])
+def oauth_on(override_settings):
+    override_settings(oauth_enabled_providers=("github",))
     assert auth.oauth_enabled()
 
 
@@ -64,7 +64,8 @@ def test_require_admin_denies_approved_non_admin(db, oauth_on):
             auth.require_admin(_req({"uid": u.id}), db, None)
         assert e.value.status_code == 403
     finally:
-        db.delete(u); db.commit()
+        db.delete(u)
+        db.commit()
 
 
 def test_require_admin_allows_admin(db, oauth_on):
@@ -72,7 +73,8 @@ def test_require_admin_allows_admin(db, oauth_on):
     try:
         assert auth.require_admin(_req({"uid": u.id}), db, None).id == u.id
     finally:
-        db.delete(u); db.commit()
+        db.delete(u)
+        db.commit()
 
 
 def test_require_user_pending_redirects_to_pending(db, oauth_on):
@@ -83,7 +85,8 @@ def test_require_user_pending_redirects_to_pending(db, oauth_on):
         assert e.value.status_code == 303
         assert e.value.headers["Location"] == "/pending"
     finally:
-        db.delete(u); db.commit()
+        db.delete(u)
+        db.commit()
 
 
 def test_require_user_blocked_403(db, oauth_on):
@@ -93,7 +96,8 @@ def test_require_user_blocked_403(db, oauth_on):
             auth.require_user(_req({"uid": u.id}), db, None)
         assert e.value.status_code == 403
     finally:
-        db.delete(u); db.commit()
+        db.delete(u)
+        db.commit()
 
 
 def test_require_user_no_session_redirects_to_login(db, oauth_on):
@@ -142,7 +146,9 @@ def test_global_bot_usable_but_not_editable(as_user, db):
     gbot = _ntfy_bot(db, "g-bot", owner_id=other.id, visibility="global")
     pbot = _ntfy_bot(db, "p-bot", owner_id=other.id, visibility="private")
     proj = Project(name="proj-idor")
-    db.add(proj); db.commit(); db.refresh(proj)
+    db.add(proj)
+    db.commit()
+    db.refresh(proj)
     client = TestClient(app)
     # global bot: not editable...
     assert client.get(f"/admin/bots/{gbot.id}").status_code == 403
@@ -159,11 +165,15 @@ def test_global_bot_usable_but_not_editable(as_user, db):
 def test_idor_cannot_delete_others_destination(as_user, db):
     other = _mk_user(db, sub="owner3")
     proj = Project(name="proj-idor2")
-    db.add(proj); db.commit(); db.refresh(proj)
+    db.add(proj)
+    db.commit()
+    db.refresh(proj)
     bot = _ntfy_bot(db, "d-bot", owner_id=other.id, visibility="global")
     dest = Destination(project_id=proj.id, bot_id=bot.id, type=DestinationType.ntfy,
                        ntfy_topic="t", owner_id=other.id, visibility="private")
-    db.add(dest); db.commit(); db.refresh(dest)
+    db.add(dest)
+    db.commit()
+    db.refresh(dest)
     client = TestClient(app)
     assert client.post(f"/admin/destinations/{dest.id}/delete").status_code == 403
     assert client.post(f"/admin/destinations/{dest.id}/toggle").status_code == 403
@@ -173,14 +183,16 @@ def test_idor_cannot_delete_others_destination(as_user, db):
 # ── User management (admin) ─────────────────────────────────────────────────
 @pytest.fixture
 def acting_admin(db):
-    db.query(User).delete(); db.commit()
+    db.query(User).delete()
+    db.commit()
     admin = _mk_user(db, role="admin", sub="theadmin")
     app.dependency_overrides[auth.require_admin] = lambda: admin
     try:
         yield admin
     finally:
         app.dependency_overrides.pop(auth.require_admin, None)
-        db.query(User).delete(); db.commit()
+        db.query(User).delete()
+        db.commit()
 
 
 def test_cannot_block_last_admin(acting_admin, db):
@@ -202,8 +214,11 @@ def test_approve_promote_demote_flow(acting_admin, db):
     pending = _mk_user(db, role="user", status="pending", sub="pen")
     client = TestClient(app)
     client.post(f"/admin/users/{pending.id}/approve", follow_redirects=False)
-    db.refresh(pending); assert pending.status == "approved"
+    db.refresh(pending)
+    assert pending.status == "approved"
     client.post(f"/admin/users/{pending.id}/promote", follow_redirects=False)
-    db.refresh(pending); assert pending.role == "admin" and pending.status == "approved"
+    db.refresh(pending)
+    assert pending.role == "admin" and pending.status == "approved"
     client.post(f"/admin/users/{pending.id}/demote", follow_redirects=False)
-    db.refresh(pending); assert pending.role == "user"
+    db.refresh(pending)
+    assert pending.role == "user"

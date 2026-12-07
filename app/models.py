@@ -1,8 +1,8 @@
 import secrets
 from datetime import datetime
-from enum import Enum as PyEnum
+from enum import StrEnum
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, Enum, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .crypto import EncryptedText
@@ -15,7 +15,7 @@ def new_project_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-class DestinationType(str, PyEnum):
+class DestinationType(StrEnum):
     telegram = "telegram"
     ntfy = "ntfy"
     mattermost = "mattermost"
@@ -23,17 +23,11 @@ class DestinationType(str, PyEnum):
     discord = "discord"
     email = "email"
 
-    def __str__(self) -> str:
-        return self.value
 
-
-class FilterMode(str, PyEnum):
+class FilterMode(StrEnum):
     all = "all"
     errors_only = "errors_only"
     off = "off"
-
-    def __str__(self) -> str:
-        return self.value
 
 
 class Setting(Base):
@@ -155,7 +149,8 @@ class Destination(Base):
     type: Mapped[DestinationType] = mapped_column(Enum(DestinationType), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
-    filter_mode: Mapped[FilterMode | None] = mapped_column(Enum(FilterMode), nullable=True)  # None = inherit from project
+    # None = inherit from project
+    filter_mode: Mapped[FilterMode | None] = mapped_column(Enum(FilterMode), nullable=True)
     event_filter: Mapped[str | None] = mapped_column(String(64), nullable=True)  # None = inherit from project
     last_test_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # None = never tested
 

@@ -13,3 +13,4 @@ __pycache__
 docker-compose.yaml
 README.md
 LICENSE
+.lock-venv

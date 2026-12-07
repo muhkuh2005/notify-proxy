@@ -1,10 +1,8 @@
-import os
 import secrets
 from datetime import timedelta
 
+from ..config import get_settings
 from ..util import now_utc
-
-VERIFICATION_BOT_TOKEN = os.environ.get("VERIFICATION_BOT_TOKEN", "")
 
 _pending: dict[str, dict] = {}  # code -> {dest_id, label, expires}
 
@@ -17,7 +15,7 @@ def _sweep() -> None:
 
 
 def is_configured() -> bool:
-    return bool(VERIFICATION_BOT_TOKEN)
+    return bool(get_settings().verification_bot_token)
 
 
 def create(dest_id: int, label: str) -> str:

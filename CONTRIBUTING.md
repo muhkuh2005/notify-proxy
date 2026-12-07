@@ -9,7 +9,7 @@ Debian/Ubuntu also `python3-venv` (`sudo apt install python3-venv`). If
 `python3` is older than 3.12, pick the interpreter: `make install
 VENV_PYTHON=python3.12`. No other
 services: the app uses a local SQLite file. Docker is only needed for
-`make build`.
+`make build` and `make smoke` (which also needs `curl`).
 
 ```bash
 make install   # python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
@@ -29,12 +29,72 @@ Run `make help` for all targets. Without `make`, the commands are in the
 ## Checks
 
 ```bash
-make lint   # ruff check (pyflakes rules)
+make lint   # ruff check (rules in pyproject.toml)
 make test   # pytest with the 99 % coverage gate (lines and branches)
+make smoke  # build the Docker image, start it and check /health and /admin
 ```
 
-CI runs exactly these two targets on every pull request. Nothing runs on
-commit; run both before you push.
+CI runs exactly these three targets on every pull request. Nothing runs on
+commit; run `make lint` and `make test` before you push, and `make smoke`
+when you change the Dockerfile or the dependencies.
+
+## Dependencies
+
+Direct dependencies live in two input files; the `.txt` files are generated
+locks that pin every package, transitive ones included, with hashes:
+
+| Edit this             | Generated lock          | Used by                    |
+| --------------------- | ----------------------- | -------------------------- |
+| `requirements.in`     | `requirements.txt`      | Docker image               |
+| `requirements-dev.in` | `requirements-dev.txt`  | `make install`, CI         |
+
+Never edit a `.txt` lock by hand. To add, remove or change a direct
+dependency, edit the `.in` file and run:
+
+```bash
+make lock                                    # keeps every other pin as it is
+make lock PIP_COMPILE_ARGS="-P starlette"    # also moves one transitive package
+```
+
+`make lock` runs [pip-tools](https://pip-tools.pypa.io) (`pip-compile
+--generate-hashes --strip-extras --allow-unsafe`) in its own `.lock-venv/` on
+Python 3.12, the oldest supported version. If `python3.12` is not on your
+`PATH`, pass it: `make lock LOCK_PYTHON=/path/to/python3.12`. The dev lock is
+constrained to the runtime lock, so both resolve shared packages to the same
+versions. Commit the `.in` and `.txt` changes together and keep the lock diff
+limited to what you meant to change.
+
+pip-compile writes the packages the machine it runs on needs, without
+platform markers. Run `make lock` on Linux, the platform of CI and the Docker
+image. The locks install on Linux and macOS; on Windows, use WSL.
+
+Dependabot reads the same files, proposes updates for direct and transitive
+packages, and regenerates both locks in its pull requests.
+
+## Database schema changes
+
+The schema is managed by [Alembic](https://alembic.sqlalchemy.org/); the
+revisions live in `app/migrations/versions/`. The app upgrades its database to
+the newest revision on every start, so never change the schema only in
+`app/models.py`. After a model change, add a revision. Autogenerate against a
+fresh, empty database file, not your long-lived `make dev` database (an old
+database differs from the models in ways that are not part of your change):
+
+```bash
+rm -f /tmp/np-migrate.db
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic upgrade head   # fresh DB at head
+DATABASE_URL=sqlite:////tmp/np-migrate.db .venv/bin/alembic revision --autogenerate -m "add foo to projects"
+```
+
+The CLI sorts the new file's imports with ruff. Review it before committing:
+autogenerate misses some changes (e.g. renames). Changing a column's type or
+constraints needs a table rebuild on SQLite; autogenerate writes those changes
+as `with op.batch_alter_table(...)`, which does that. Add a test in
+`tests/test_migrations.py` for anything that touches existing rows. `make test`
+fails while a model change has no matching revision.
+
+`0001_baseline` cannot be downgraded: it adopted databases that already held
+data, and undoing it would drop every table.
 
 ## Pull requests
 

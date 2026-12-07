@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "message": "New version successfully deployed",
+  "event": "deployment_success",
+  "application_name": "shop-api",
+  "application_uuid": "app-uuid-shop-api",
+  "deployment_uuid": "dep-uuid-0001",
+  "deployment_url": "https://coolify.example.com/project/p1/environment/e1/application/app-uuid-shop-api/deployment/dep-uuid-0001",
+  "project": "Webshop",
+  "environment": "production",
+  "fqdn": "https://shop.example.com"
+}

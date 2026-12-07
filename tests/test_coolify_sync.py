@@ -1,15 +1,15 @@
 """Tests for app.services.coolify_sync.
 
 Covers:
-- is_configured() reflecting module-level COOLIFY_BASE_URL / COOLIFY_TOKEN
-  (these are read at import time, so we monkeypatch the module attributes).
+- is_configured() reflecting COOLIFY_BASE_URL / COOLIFY_TOKEN from the settings
+  (changed per test with the override_settings fixture).
 - sync_projects(db): creating Project rows from Coolify applications/servers,
   resolving coolify_project_name via the projects-detail endpoint, idempotent
   re-sync (update / skip, no duplicates), and graceful handling of empty and
   error responses.
 
 The Coolify HTTP API is mocked with respx. coolify_sync builds request URLs from
-the module-level COOLIFY_BASE_URL, so every test patches it to a known base and
+the COOLIFY_BASE_URL setting, so every test overrides it to a known base and
 mocks the matching endpoints:
     GET /api/v1/applications
     GET /api/v1/servers
@@ -17,18 +17,20 @@ mocks the matching endpoints:
     GET /api/v1/projects/{uuid}
 """
 import asyncio
+import logging
 
 import httpx
 import pytest
 import respx
 
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal, engine
+from app.migrations import upgrade_to_head
 from app.models import Project
 from app.services import coolify_sync
 
 # Ensure tables exist for this unique test DB without importing app.main
-# (which would enforce ADMIN_PASSWORD side effects and create_all anyway).
-Base.metadata.create_all(bind=engine)
+# (which would enforce ADMIN_PASSWORD side effects and migrate anyway).
+upgrade_to_head(engine)
 
 BASE = "https://cf.example.test"
 
@@ -38,10 +40,9 @@ def _run(coro):
 
 
 @pytest.fixture
-def configured(monkeypatch):
+def configured(override_settings):
     """Point the module at a known base URL + token for the duration of a test."""
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok-123")
+    override_settings(coolify_base_url=BASE, coolify_token="tok-123")
     return BASE
 
 
@@ -54,6 +55,7 @@ def db():
     try:
         yield s
     finally:
+        s.rollback()  # never commit inserts a failed test left pending
         s.query(Project).delete()
         s.commit()
         s.close()
@@ -83,21 +85,18 @@ def _mock_endpoints(apps=None, servers=None, projects=None, project_details=None
 
 
 # ── is_configured ─────────────────────────────────────────────────────────────
-def test_is_configured_true_when_both_set(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok")
+def test_is_configured_true_when_both_set(override_settings):
+    override_settings(coolify_base_url=BASE, coolify_token="tok")
     assert coolify_sync.is_configured() is True
 
 
-def test_is_configured_false_without_token(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", BASE)
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "")
+def test_is_configured_false_without_token(override_settings):
+    override_settings(coolify_base_url=BASE, coolify_token="")
     assert coolify_sync.is_configured() is False
 
 
-def test_is_configured_false_without_base_url(monkeypatch):
-    monkeypatch.setattr(coolify_sync, "COOLIFY_BASE_URL", "")
-    monkeypatch.setattr(coolify_sync, "COOLIFY_TOKEN", "tok")
+def test_is_configured_false_without_base_url(override_settings):
+    override_settings(coolify_base_url="", coolify_token="tok")
     assert coolify_sync.is_configured() is False
 
 
@@ -265,3 +264,137 @@ def test_sync_handles_data_wrapped_list_shape(configured, db):
     assert result["created"] == ["wrapped-app"]
     db.expire_all()
     assert db.query(Project).filter(Project.coolify_uuid == "app-uuid-6").count() == 1
+
+
+# ── sync_projects: skip rules, renames, rollback ──────────────────────────────
+def test_sync_ignores_environments_without_id_or_unnamed_projects(configured, db):
+    apps = [
+        {"uuid": "a1", "name": "app-one", "environment_id": 1},
+        {"uuid": "a2", "name": "app-two", "environment_id": 2},
+    ]
+    projects = [{"uuid": "p1"}, {"uuid": "p2"}]
+    details = {
+        # env without id is skipped; env 1 still maps
+        "p1": {"name": "Named", "environments": [{"name": "no-id"}, {"id": 1}]},
+        # project without a name contributes no mapping for env 2
+        "p2": {"environments": [{"id": 2}]},
+    }
+    with respx.mock:
+        _mock_endpoints(apps=apps, projects=projects, project_details=details)
+        result = _run(coolify_sync.sync_projects(db))
+    assert sorted(result["created"]) == ["app-one", "app-two"]
+    db.expire_all()
+    names = {p.name: p.coolify_project_name for p in db.query(Project).all()}
+    assert names == {"app-one": "Named", "app-two": None}
+
+
+def test_sync_skips_apps_and_servers_without_uuid(configured, db):
+    apps = [{"name": "nameless-uuid"}, {"uuid": "", "id": "", "name": ""}]
+    servers = [{"name": "srv-without-uuid"}, {}]
+    with respx.mock:
+        _mock_endpoints(apps=apps, servers=servers)
+        result = _run(coolify_sync.sync_projects(db))
+    assert result == {"created": [], "updated": [], "skipped": []}
+    assert db.query(Project).count() == 0
+
+
+def test_sync_uses_uuid_as_name_when_name_missing(configured, db):
+    with respx.mock:
+        _mock_endpoints(apps=[{"uuid": "only-uuid"}], servers=[{"uuid": "srv-only"}])
+        result = _run(coolify_sync.sync_projects(db))
+    assert sorted(result["created"]) == ["only-uuid", "srv-only (server)"]
+
+
+def test_sync_updates_project_name_when_coolify_project_renamed(configured, db):
+    db.add(Project(name="web", coolify_uuid="a1", coolify_project_name="Old"))
+    db.commit()
+    with respx.mock:
+        _mock_endpoints(
+            apps=[{"uuid": "a1", "name": "web", "environment_id": 3}],
+            projects=[{"uuid": "p"}],
+            project_details={"p": {"name": "New", "environments": [{"id": 3}]}},
+        )
+        result = _run(coolify_sync.sync_projects(db))
+    assert result == {"created": [], "updated": ["web"], "skipped": []}
+    db.expire_all()
+    assert db.query(Project).filter(Project.coolify_uuid == "a1").one().coolify_project_name == "New"
+
+
+def test_sync_rolls_back_and_reraises_when_commit_fails(configured, db, monkeypatch):
+    def failing_commit():
+        raise RuntimeError("disk full")
+
+    rollbacks = []
+    real_rollback = db.rollback
+
+    def tracking_rollback():
+        rollbacks.append(True)
+        real_rollback()
+
+    monkeypatch.setattr(db, "commit", failing_commit)
+    monkeypatch.setattr(db, "rollback", tracking_rollback)
+    with respx.mock:
+        _mock_endpoints(apps=[{"uuid": "a1", "name": "web"}], servers=[{"uuid": "s1", "name": "host"}])
+        with pytest.raises(RuntimeError, match="disk full"):
+            _run(coolify_sync.sync_projects(db))
+    assert rollbacks == [True]
+    monkeypatch.undo()
+    # Pending inserts were discarded, nothing persisted.
+    check = SessionLocal()
+    try:
+        assert check.query(Project).count() == 0
+    finally:
+        check.close()
+
+
+# ── get_deployment_info ───────────────────────────────────────────────────────
+DEPLOY_URL = f"{BASE}/api/v1/deployments/dep-1"
+
+
+@pytest.mark.parametrize("base, token", [("", "tok"), (BASE, "")])
+def test_get_deployment_info_unconfigured_returns_none_without_request(override_settings, base, token):
+    override_settings(coolify_base_url=base, coolify_token=token)
+    with respx.mock:
+        # get_deployment_info swallows transport errors, so an unmatched request
+        # would not fail the test: catch every request and check none was made.
+        any_request = respx.route().mock(return_value=httpx.Response(500))
+        assert _run(coolify_sync.get_deployment_info("dep-1")) is None
+    assert not any_request.called
+
+
+def test_get_deployment_info_empty_uuid_returns_none(configured):
+    with respx.mock:
+        any_request = respx.route().mock(return_value=httpx.Response(500))
+        assert _run(coolify_sync.get_deployment_info("")) is None
+    assert not any_request.called
+
+
+def test_get_deployment_info_returns_commit_and_image_tag(configured):
+    with respx.mock:
+        route = respx.get(DEPLOY_URL).mock(return_value=httpx.Response(
+            200, json={"commit": " abc123 ", "docker_registry_image_tag": " v1.2 "}))
+        assert _run(coolify_sync.get_deployment_info("dep-1")) == {"commit": "abc123", "image_tag": "v1.2"}
+    assert route.calls.last.request.headers["Authorization"] == "Bearer tok-123"
+
+
+@pytest.mark.parametrize("commit", ["HEAD", "head", "", None])
+def test_get_deployment_info_symbolic_or_missing_commit_is_none(configured, commit):
+    with respx.mock:
+        respx.get(DEPLOY_URL).mock(return_value=httpx.Response(200, json={"commit": commit}))
+        assert _run(coolify_sync.get_deployment_info("dep-1")) == {"commit": None, "image_tag": ""}
+
+
+@pytest.mark.parametrize(
+    "mock_kwargs",
+    [
+        {"return_value": httpx.Response(500, json={})},
+        {"side_effect": httpx.ConnectError("down")},
+    ],
+    ids=["http-500", "connect-error"],
+)
+def test_get_deployment_info_failure_returns_none_and_warns(configured, caplog, mock_kwargs):
+    with respx.mock:
+        respx.get(DEPLOY_URL).mock(**mock_kwargs)
+        with caplog.at_level(logging.WARNING, logger="app.services.coolify_sync"):
+            assert _run(coolify_sync.get_deployment_info("dep-1")) is None
+    assert any("deployment fetch failed deployment=dep-1" in r.getMessage() for r in caplog.records)

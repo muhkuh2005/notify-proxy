@@ -1,0 +1,12 @@
+{
+  "success": false,
+  "message": "Deployment failed",
+  "event": "deployment_failed",
+  "application_name": "shop-api",
+  "application_uuid": "app-uuid-shop-api",
+  "deployment_uuid": "dep-uuid-0002",
+  "deployment_url": "https://coolify.example.com/project/p1/environment/e1/application/app-uuid-shop-api/deployment/dep-uuid-0002",
+  "project": "Webshop",
+  "environment": "staging",
+  "fqdn": "https://staging.shop.example.com"
+}

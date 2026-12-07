@@ -24,3 +24,33 @@ os.environ.setdefault("ADMIN_USER", "admin")
 os.environ.setdefault("COOLIFY_INCOMING_TOKEN", "test-incoming-token")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 os.environ.setdefault("RATELIMIT_ENABLED", "false")  # deterministic tests
+
+import dataclasses  # noqa: E402  (after the env setup above, like every app import)
+
+import pytest  # noqa: E402
+
+from app import config  # noqa: E402
+
+
+@pytest.fixture
+def override_settings():
+    """Change fields of the active `Settings` for one test.
+
+    ``override_settings(admin_user=...)`` replaces the given fields on top of
+    the current settings, so several calls in one test add up; the original
+    settings come back after the test.
+
+    Only code that calls `get_settings()` at request time sees the change.
+    Values consumed once at import (the database engine, the middleware stack
+    and its session secret in `app.main`, the OAuth registry built by
+    `auth._register_providers`) keep their import-time configuration.
+    """
+    original = config.get_settings()
+
+    def apply(**changes) -> config.Settings:
+        updated = dataclasses.replace(config.get_settings(), **changes)
+        config.set_settings(updated)
+        return updated
+
+    yield apply
+    config.set_settings(original)

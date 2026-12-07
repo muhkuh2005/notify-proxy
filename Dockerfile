@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 ARG SOURCE_COMMIT=unknown
 LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 COPY app/ ./app/
 
@@ -21,7 +21,7 @@ RUN groupadd --system --gid 10001 app \
 VOLUME ["/data"]
 
 # ADMIN_PASSWORD intentionally has no default — the app refuses to start
-# without one (see app/main.py). Pass it at runtime via env.
+# without one (see Settings.validate in app/config.py). Pass it at runtime via env.
 ENV DATABASE_URL=sqlite:////data/notify-proxy.db \
     LOG_LEVEL=INFO \
     ADMIN_USER=admin \
