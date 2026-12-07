@@ -312,12 +312,13 @@ Coolify UI.
 
 Back up regularly and before every rollback. The database runs in WAL mode,
 so do not copy `notify-proxy.db` alone while the app runs. Take a consistent
-copy with Python's SQLite backup API inside the container, copy it out and
-delete it in the container:
+copy with Python's SQLite backup API inside the container, stream it out and
+delete it in the container. `docker cp` does not work here: `/tmp` is a tmpfs
+(the root filesystem is read-only), and `docker cp` cannot see into a tmpfs:
 
 ```bash
 docker exec <container> python -c "import sqlite3; s = sqlite3.connect('/data/notify-proxy.db'); d = sqlite3.connect('/tmp/notify-proxy.backup.db'); s.backup(d); d.close()"
-docker cp <container>:/tmp/notify-proxy.backup.db ./notify-proxy.backup.db
+(umask 077; docker exec <container> cat /tmp/notify-proxy.backup.db > ./notify-proxy.backup.db)
 docker exec <container> rm /tmp/notify-proxy.backup.db
 ```
 
