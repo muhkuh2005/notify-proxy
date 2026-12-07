@@ -33,7 +33,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy.orm import Session
 
-from . import ratelimit, security_log
+from . import audit, ratelimit, security_log
 from .client_address import client_ip
 from .config import env_flag, get_settings
 from .database import get_db
@@ -235,12 +235,18 @@ def upsert_user(
             status="approved" if make_admin else "pending",
         )
         db.add(u)
+        db.flush()  # assigns u.id for the audit rows
+        audit.record(db, None, "user.created", u.id, u.display)
+        if make_admin:
+            audit.record(db, None, "user.promoted", u.id, u.display)
     else:
         if email:
             u.email = email
         if name:
             u.name = name
         if is_admin_email:
+            if u.role != "admin":
+                audit.record(db, None, "user.promoted", u.id, u.display)
             u.role = "admin"
             if u.status == "pending":
                 u.status = "approved"

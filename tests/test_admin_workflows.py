@@ -187,7 +187,8 @@ def test_project_page_non_admin_sees_only_visible_dests_and_no_audit(client, db,
                                   ntfy_topic="shared-topic", owner_id=other.id, visibility="global"))
     _add(db, Destination(project_id=p.id, bot_id=b.id, type=DestinationType.ntfy,
                          ntfy_topic="secret-topic", owner_id=other.id, visibility="private"))
-    _add(db, AuditLog(actor="admin", action="project.token_regenerated", project_id=p.id, project_name=p.name))
+    _add(db, AuditLog(actor="admin", action="project.token_regenerated", target_type="project", target_id=p.id,
+                      target_name=p.name))
 
     r = client.get(f"/admin/projects/{p.id}")
 

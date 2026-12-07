@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy.orm import Session, selectinload
 
-from .. import security_log
+from .. import audit, security_log
 from ..config import get_settings
 from ..database import SessionLocal, get_db
 from ..models import Destination, DestinationType, FilterMode, Project
@@ -550,10 +550,12 @@ async def _dispatch(project: Project, payload: dict, db: Session) -> list[dict]:
             r = {"dest_id": dest.id, "type": dest.type, "ok": False, "error": "internal"}
         results.append(r)
 
-    dead = [r["dest_id"] for r in results if r.get("disable")]
+    dead = [dest for dest, r in zip(active, results) if r.get("disable")]
     if dead:
-        db.query(Destination).filter(Destination.id.in_(dead)).update(
+        db.query(Destination).filter(Destination.id.in_([dest.id for dest in dead])).update(
             {Destination.enabled: False}, synchronize_session=False)
+        for dest in dead:
+            audit.record(db, None, "destination.disabled", dest.id, audit.destination_name(project, dest))
         db.commit()
 
     return [r for r in results if not r.get("skipped")]

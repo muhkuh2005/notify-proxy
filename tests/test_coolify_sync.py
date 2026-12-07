@@ -3,7 +3,7 @@
 Covers:
 - is_configured() reflecting COOLIFY_BASE_URL / COOLIFY_TOKEN from the settings
   (changed per test with the override_settings fixture).
-- sync_projects(db): creating Project rows from Coolify applications/servers,
+- sync_projects(db, actor): creating Project rows from Coolify applications/servers,
   resolving coolify_project_name via the projects-detail endpoint, idempotent
   re-sync (update / skip, no duplicates), and graceful handling of empty and
   error responses.
@@ -25,7 +25,7 @@ import respx
 
 from app.database import SessionLocal, engine
 from app.migrations import upgrade_to_head
-from app.models import Project
+from app.models import AuditLog, Project, User
 from app.services import coolify_sync
 
 # Ensure tables exist for this unique test DB without importing app.main
@@ -33,6 +33,7 @@ from app.services import coolify_sync
 upgrade_to_head(engine)
 
 BASE = "https://cf.example.test"
+ADMIN = User(provider="basic", provider_sub="admin", name="admin")  # transient, like the Basic admin
 
 
 def _run(coro):
@@ -51,12 +52,14 @@ def db():
     """Real SessionLocal session; Project rows are wiped before and after."""
     s = SessionLocal()
     s.query(Project).delete()
+    s.query(AuditLog).delete()
     s.commit()
     try:
         yield s
     finally:
         s.rollback()  # never commit inserts a failed test left pending
         s.query(Project).delete()
+        s.query(AuditLog).delete()
         s.commit()
         s.close()
 
@@ -109,7 +112,7 @@ def test_sync_creates_application_with_project_name(configured, db):
     }
     with respx.mock:
         _mock_endpoints(apps=apps, projects=projects, project_details=details)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["created"] == ["web-frontend"]
     assert result["updated"] == []
@@ -125,7 +128,7 @@ def test_sync_creates_server_project(configured, db):
     servers = [{"uuid": "srv-uuid-1", "name": "node-01"}]
     with respx.mock:
         _mock_endpoints(servers=servers)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["created"] == ["node-01 (server)"]
     db.expire_all()
@@ -139,7 +142,7 @@ def test_sync_app_falls_back_to_id_when_no_uuid(configured, db):
     apps = [{"id": "legacy-id-9", "name": "legacy-app"}]
     with respx.mock:
         _mock_endpoints(apps=apps)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["created"] == ["legacy-app"]
     db.expire_all()
@@ -157,13 +160,13 @@ def test_sync_is_idempotent_no_duplicates(configured, db):
 
     with respx.mock:
         _mock_endpoints(apps=apps, servers=servers, projects=projects, project_details=details)
-        first = _run(coolify_sync.sync_projects(db))
+        first = _run(coolify_sync.sync_projects(db, ADMIN))
     assert sorted(first["created"]) == ["api-service", "host-a (server)"]
 
     # Second run with identical data: everything already present & unchanged.
     with respx.mock:
         _mock_endpoints(apps=apps, servers=servers, projects=projects, project_details=details)
-        second = _run(coolify_sync.sync_projects(db))
+        second = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert second["created"] == []
     assert sorted(second["skipped"]) == ["api-service", "host-a (server)"]
@@ -184,7 +187,7 @@ def test_sync_updates_existing_project_by_name(configured, db):
     details = {"proj-uuid-3": {"name": "TeamX", "environments": [{"id": 5}]}}
     with respx.mock:
         _mock_endpoints(apps=apps, projects=projects, project_details=details)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["updated"] == ["orphan-app"]
     assert result["created"] == []
@@ -203,7 +206,7 @@ def test_sync_updates_server_uuid_on_existing_named_project(configured, db):
     servers = [{"uuid": "srv-uuid-4", "name": "host-b"}]
     with respx.mock:
         _mock_endpoints(servers=servers)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["updated"] == ["host-b (server)"]
     db.expire_all()
@@ -215,7 +218,7 @@ def test_sync_updates_server_uuid_on_existing_named_project(configured, db):
 def test_sync_empty_responses_creates_nothing(configured, db):
     with respx.mock:
         _mock_endpoints()  # all endpoints return []
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result == {"created": [], "updated": [], "skipped": []}
     db.expire_all()
@@ -230,7 +233,7 @@ def test_sync_project_detail_404_skips_name_resolution(configured, db):
     with respx.mock:
         # project_details intentionally omitted -> regex fallback returns 404.
         _mock_endpoints(apps=apps, projects=projects)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["created"] == ["lonely-app"]
     db.expire_all()
@@ -246,7 +249,7 @@ def test_sync_raises_on_non_200_applications(configured, db):
         respx.get(f"{BASE}/api/v1/servers").mock(return_value=httpx.Response(200, json=[]))
         respx.get(f"{BASE}/api/v1/projects").mock(return_value=httpx.Response(200, json=[]))
         with pytest.raises(httpx.HTTPStatusError):
-            _run(coolify_sync.sync_projects(db))
+            _run(coolify_sync.sync_projects(db, ADMIN))
 
     db.expire_all()
     assert db.query(Project).count() == 0
@@ -259,7 +262,7 @@ def test_sync_handles_data_wrapped_list_shape(configured, db):
         respx.get(f"{BASE}/api/v1/applications").mock(return_value=httpx.Response(200, json=apps))
         respx.get(f"{BASE}/api/v1/servers").mock(return_value=httpx.Response(200, json={"data": []}))
         respx.get(f"{BASE}/api/v1/projects").mock(return_value=httpx.Response(200, json={"data": []}))
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
 
     assert result["created"] == ["wrapped-app"]
     db.expire_all()
@@ -281,7 +284,7 @@ def test_sync_ignores_environments_without_id_or_unnamed_projects(configured, db
     }
     with respx.mock:
         _mock_endpoints(apps=apps, projects=projects, project_details=details)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
     assert sorted(result["created"]) == ["app-one", "app-two"]
     db.expire_all()
     names = {p.name: p.coolify_project_name for p in db.query(Project).all()}
@@ -293,7 +296,7 @@ def test_sync_skips_apps_and_servers_without_uuid(configured, db):
     servers = [{"name": "srv-without-uuid"}, {}]
     with respx.mock:
         _mock_endpoints(apps=apps, servers=servers)
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
     assert result == {"created": [], "updated": [], "skipped": []}
     assert db.query(Project).count() == 0
 
@@ -301,7 +304,7 @@ def test_sync_skips_apps_and_servers_without_uuid(configured, db):
 def test_sync_uses_uuid_as_name_when_name_missing(configured, db):
     with respx.mock:
         _mock_endpoints(apps=[{"uuid": "only-uuid"}], servers=[{"uuid": "srv-only"}])
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
     assert sorted(result["created"]) == ["only-uuid", "srv-only (server)"]
 
 
@@ -314,7 +317,7 @@ def test_sync_updates_project_name_when_coolify_project_renamed(configured, db):
             projects=[{"uuid": "p"}],
             project_details={"p": {"name": "New", "environments": [{"id": 3}]}},
         )
-        result = _run(coolify_sync.sync_projects(db))
+        result = _run(coolify_sync.sync_projects(db, ADMIN))
     assert result == {"created": [], "updated": ["web"], "skipped": []}
     db.expire_all()
     assert db.query(Project).filter(Project.coolify_uuid == "a1").one().coolify_project_name == "New"
@@ -336,7 +339,7 @@ def test_sync_rolls_back_and_reraises_when_commit_fails(configured, db, monkeypa
     with respx.mock:
         _mock_endpoints(apps=[{"uuid": "a1", "name": "web"}], servers=[{"uuid": "s1", "name": "host"}])
         with pytest.raises(RuntimeError, match="disk full"):
-            _run(coolify_sync.sync_projects(db))
+            _run(coolify_sync.sync_projects(db, ADMIN))
     assert rollbacks == [True]
     monkeypatch.undo()
     # Pending inserts were discarded, nothing persisted.

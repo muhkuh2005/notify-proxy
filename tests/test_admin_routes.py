@@ -55,6 +55,7 @@ def clean(db):
     db.query(Bot).delete()
     db.query(Project).delete()
     db.query(Setting).delete()
+    db.query(AuditLog).delete()
     db.commit()
 
 
@@ -235,10 +236,10 @@ def test_project_regenerate_token(client, db):
     assert client.post(f"/webhook/{old}", json={}).status_code == 404
     assert client.post(f"/webhook/{p.token}", json={}).status_code != 404
 
-    entry = db.query(AuditLog).filter(AuditLog.project_id == p.id).one()
+    entry = db.query(AuditLog).filter(AuditLog.target_type == "project", AuditLog.target_id == p.id).one()
     assert entry.action == "project.token_regenerated"
     assert entry.actor  # who did it
-    assert entry.project_name == "rotate-me"
+    assert entry.target_name == "rotate-me"
     # the log records the fact, never the secret
     assert old not in repr(entry.__dict__)
     assert p.token not in repr(entry.__dict__)

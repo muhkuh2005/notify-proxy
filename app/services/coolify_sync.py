@@ -4,8 +4,9 @@ from dataclasses import dataclass, field
 import httpx
 from sqlalchemy.orm import Session
 
+from .. import audit
 from ..config import get_settings
-from ..models import Project
+from ..models import Project, User
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +125,8 @@ def _sync_server(db: Session, srv: dict, result: _SyncResult) -> None:
         result.skipped.append(server_project_name)
 
 
-async def sync_projects(db: Session) -> dict:
+async def sync_projects(db: Session, actor: User) -> dict:
+    """Create or link projects for Coolify's applications and servers; one audit row per sync."""
     apps, servers, env_project_map = await _fetch_inventory()
 
     result = _SyncResult()
@@ -133,6 +135,8 @@ async def sync_projects(db: Session) -> dict:
             _sync_application(db, app, env_project_map, result)
         for srv in servers:
             _sync_server(db, srv, result)
+        audit.record(db, actor, "coolify.synced",
+                     detail=f"created={len(result.created)},updated={len(result.updated)}")
         db.commit()
     except Exception:
         db.rollback()

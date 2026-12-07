@@ -1,11 +1,12 @@
 import os
 from urllib.parse import quote, urlparse
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, selectinload
 
+from .. import audit
 from ..auth import can_edit, can_view, require_admin, require_user
 from ..config import get_settings
 from ..database import get_db
@@ -99,6 +100,8 @@ def project_create(
         raise HTTPException(status_code=400, detail="name already exists")
     p = Project(name=name)
     db.add(p)
+    db.flush()  # assigns p.id for the audit row
+    audit.record(db, user, "project.created", p.id, p.name)
     db.commit()
     return _safe_redirect(f"/admin/projects/{p.id}")
 
@@ -117,12 +120,12 @@ def project_edit(
     dests = [d for d in p.destinations if can_view(user, d.owner_id, d.visibility)]
     for d in dests:
         d.editable = can_edit(user, d.owner_id)
-    audit = []
+    audit_rows = []
     if user.is_admin:
-        audit = (
+        audit_rows = (
             db.query(AuditLog)
-            .filter(AuditLog.project_id == p.id)
-            .order_by(AuditLog.created_at.desc())
+            .filter(AuditLog.target_type == "project", AuditLog.target_id == p.id)
+            .order_by(AuditLog.id.desc())
             .limit(10)
             .all()
         )
@@ -131,7 +134,7 @@ def project_edit(
         "destinations": dests,
         "bots": _visible_bots(db, user),
         "saved": saved,
-        "audit": audit,
+        "audit": audit_rows,
         "user": user,
     })
 
@@ -204,6 +207,8 @@ async def destination_add(
                     owner_id=user.id,
                 )
                 db.add(dest)
+                db.flush()  # assigns dest.id for the audit row
+                audit.record(db, user, "destination.created", dest.id, audit.destination_name(p, dest))
                 db.commit()
                 code = verification.create(dest.id, chat_id)
                 return _safe_redirect(f"/admin/destinations/{dest.id}/verify?code={code}")
@@ -237,11 +242,13 @@ async def destination_add(
         owner_id=user.id,
     )
     db.add(dest)
+    db.flush()  # assigns dest.id for the audit row
+    audit.record(db, user, "destination.created", dest.id, audit.destination_name(p, dest))
     db.commit()
 
     # Test message: verify the bot can actually reach this target
     if bot.type == DestinationType.telegram and bot.telegram_bot_token and dest.telegram_chat_id:
-        redirect = await _test_and_redirect(db, dest, bot.telegram_bot_token, f"/admin/projects/{project_id}")
+        redirect = await _test_and_redirect(db, user, dest, bot.telegram_bot_token, f"/admin/projects/{project_id}")
         return redirect
 
     _TEST_MD = "✅ **notify-proxy** — Destination erfolgreich eingerichtet."
@@ -260,6 +267,8 @@ async def destination_add(
         )
     if ok is not None:
         dest.last_test_ok = ok
+        audit.record(db, user, "destination.tested", dest.id, audit.destination_name(p, dest),
+                     audit.changed_fields(dest))
         db.commit()
 
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
@@ -271,6 +280,10 @@ def _dest_for_edit(db: Session, dest_id: int, user: User) -> Destination:
         raise HTTPException(status_code=404)
     _ensure_can_edit(user, dest.owner_id)
     return dest
+
+
+def _record_dest(db: Session, user: User, action: str, dest: Destination, detail: str | None = None) -> None:
+    audit.record(db, user, action, dest.id, audit.destination_name(dest.project, dest), detail)
 
 
 @router.post("/admin/destinations/{dest_id}/filter")
@@ -285,6 +298,7 @@ def destination_set_filter(
         dest.filter_mode = FilterMode(filter_mode) if filter_mode != "inherit" else None
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid filter_mode") from None
+    _record_dest(db, user, "destination.updated", dest, audit.changed_fields(dest))
     db.commit()
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
@@ -308,6 +322,7 @@ def destination_set_events(
         dest.event_filter = event_filter
     else:
         raise HTTPException(status_code=400, detail="invalid event_filter")
+    _record_dest(db, user, "destination.updated", dest, audit.changed_fields(dest))
     db.commit()
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
@@ -321,6 +336,7 @@ def destination_set_visibility(
 ):
     dest = _dest_for_edit(db, dest_id, user)
     dest.visibility = "global" if visibility == "global" else "private"
+    _record_dest(db, user, "destination.updated", dest, audit.changed_fields(dest))
     db.commit()
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
@@ -334,10 +350,12 @@ async def destination_toggle(
     dest = _dest_for_edit(db, dest_id, user)
     was_enabled = dest.enabled
     dest.enabled = not dest.enabled
+    _record_dest(db, user, "destination.enabled" if dest.enabled else "destination.disabled", dest)
     db.commit()
     if not was_enabled and dest.enabled and dest.type == DestinationType.telegram \
             and dest.bot and dest.bot.telegram_bot_token and dest.telegram_chat_id:
-        return await _test_and_redirect(db, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}")
+        return await _test_and_redirect(
+            db, user, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}")
     return _safe_redirect(f"/admin/projects/{dest.project_id}")
 
 
@@ -349,6 +367,7 @@ def destination_delete(
 ):
     dest = _dest_for_edit(db, dest_id, user)
     pid = dest.project_id
+    _record_dest(db, user, "destination.deleted", dest)
     db.delete(dest)
     db.commit()
     return _safe_redirect(f"/admin/projects/{pid}")
@@ -363,6 +382,7 @@ def project_delete(
     p = db.query(Project).filter(Project.id == project_id).first()
     if not p:
         raise HTTPException(status_code=404)
+    audit.record(db, user, "project.deleted", p.id, p.name)
     db.delete(p)
     db.commit()
     return _safe_redirect("/admin")
@@ -383,12 +403,7 @@ def project_regenerate_token(
     if not p:
         raise HTTPException(status_code=404)
     p.token = new_project_token()
-    db.add(AuditLog(
-        actor=user.display,
-        action="project.token_regenerated",
-        project_id=p.id,
-        project_name=p.name,
-    ))
+    audit.record(db, user, "project.token_regenerated", p.id, p.name)
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -407,6 +422,7 @@ def project_set_filter(
         p.filter_mode = FilterMode(filter_mode)
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid filter_mode") from None
+    audit.record(db, user, "project.updated", p.id, p.name, audit.changed_fields(p))
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -424,6 +440,7 @@ def project_set_events(
     if event_filter not in EVENT_FILTER_CHOICES:
         raise HTTPException(status_code=400, detail="invalid event_filter")
     p.event_filter = event_filter
+    audit.record(db, user, "project.updated", p.id, p.name, audit.changed_fields(p))
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -440,6 +457,7 @@ def project_set_default(
     # Only one default at a time
     db.query(Project).filter(Project.id != project_id).update({Project.is_default: False})
     p.is_default = True
+    audit.record(db, user, "project.default_set", p.id, p.name)
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -454,6 +472,7 @@ def project_unset_default(
     if not p:
         raise HTTPException(status_code=404)
     p.is_default = False
+    audit.record(db, user, "project.default_unset", p.id, p.name)
     db.commit()
     return _safe_redirect(f"/admin/projects/{project_id}?saved=1")
 
@@ -465,12 +484,19 @@ async def sync_coolify(
 ):
     if not coolify_sync.is_configured():
         raise HTTPException(status_code=400, detail="COOLIFY_BASE_URL or COOLIFY_TOKEN not configured")
-    result = await coolify_sync.sync_projects(db)
+    result = await coolify_sync.sync_projects(db, user)
     total = len(result["created"]) + len(result["updated"])
     return _safe_redirect(f"/admin?synced={total}")
 
 
-async def _test_and_redirect(db: Session, dest: Destination, bot_token: str, base_url: str) -> RedirectResponse:
+async def _test_and_redirect(
+    db: Session, user: User, dest: Destination, bot_token: str, base_url: str,
+) -> RedirectResponse:
+    """Send a Telegram test message; commit its result with a `destination.tested` row.
+
+    One commit at the end: a re-resolved chat id stays pending during the send
+    (autoflush is off, so no write lock is held meanwhile).
+    """
     # Private-user @usernames can't be resolved at create time until the user has
     # messaged the bot. Re-resolve now so a stale "@name" self-heals on retest.
     handle = dest.telegram_chat_label or (
@@ -481,13 +507,13 @@ async def _test_and_redirect(db: Session, dest: Destination, bot_token: str, bas
         if resolved:
             dest.telegram_chat_id = resolved
             dest.telegram_chat_label = handle
-            db.commit()
 
     ok, err = await telegram_notifier.send_detail(
         bot_token, dest.telegram_chat_id,
         "✅ <b>notify-proxy</b> — Destination erfolgreich eingerichtet."
     )
     dest.last_test_ok = ok
+    _record_dest(db, user, "destination.tested", dest, audit.changed_fields(dest))
     db.commit()
     if ok:
         return _safe_redirect(f"{base_url}?saved=1")
@@ -507,7 +533,35 @@ async def destination_test(
     dest = _dest_for_edit(db, dest_id, user)
     if not dest.bot or not dest.bot.telegram_bot_token or not dest.telegram_chat_id:
         raise HTTPException(status_code=400, detail="no bot or chat_id")
-    return await _test_and_redirect(db, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}")
+    return await _test_and_redirect(db, user, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}")
+
+
+# ── Audit log ─────────────────────────────────────────────────────────────────
+
+AUDIT_PAGE_SIZE = 50
+
+
+@router.get("/admin/audit", response_class=HTMLResponse)
+def audit_page(
+    request: Request,
+    page: int = Query(1, ge=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    """Every audit row, newest first; one extra row tells whether an older page exists."""
+    rows = (
+        db.query(AuditLog)
+        .order_by(AuditLog.id.desc())
+        .offset((page - 1) * AUDIT_PAGE_SIZE)
+        .limit(AUDIT_PAGE_SIZE + 1)
+        .all()
+    )
+    return templates.TemplateResponse(request, "audit.html", {
+        "entries": rows[:AUDIT_PAGE_SIZE],
+        "page": page,
+        "has_older": len(rows) > AUDIT_PAGE_SIZE,
+        "user": user,
+    })
 
 
 # ── Settings ──────────────────────────────────────────────────────────────────
@@ -538,6 +592,7 @@ def settings_save(
 ):
     token = verification_bot_token.strip()
     if token:
+        audit.record(db, user, "setting.updated", target_name="verification_bot_token")
         settings_store.set_setting(db, "verification_bot_token", token)
     return _safe_redirect("/admin/settings?saved=1")
 
@@ -547,6 +602,7 @@ def settings_clear_vbot(
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):
+    audit.record(db, user, "setting.deleted", target_name="verification_bot_token")
     settings_store.delete_setting(db, "verification_bot_token")
     return _safe_redirect("/admin/settings?saved=1")
 
@@ -617,6 +673,8 @@ def bot_create(
         owner_id=user.id,
     )
     db.add(bot)
+    db.flush()  # assigns bot.id for the audit row
+    audit.record(db, user, "bot.created", bot.id, bot.name)
     db.commit()
     return _safe_redirect("/admin/bots")
 
@@ -687,6 +745,7 @@ def bot_update(
             bot.smtp_password = smtp_password
         bot.smtp_from = smtp_from or bot.smtp_from
         bot.smtp_use_tls = (smtp_use_tls != "false")
+    audit.record(db, user, "bot.updated", bot.id, bot.name, audit.changed_fields(bot))
     db.commit()
     return _safe_redirect("/admin/bots")
 
@@ -700,6 +759,7 @@ def bot_set_visibility(
 ):
     bot = _bot_for_edit(db, bot_id, user)
     bot.visibility = "global" if visibility == "global" else "private"
+    audit.record(db, user, "bot.updated", bot.id, bot.name, audit.changed_fields(bot))
     db.commit()
     return _safe_redirect("/admin/bots")
 
@@ -711,6 +771,7 @@ def bot_delete(
     user: User = Depends(require_user),
 ):
     bot = _bot_for_edit(db, bot_id, user)
+    audit.record(db, user, "bot.deleted", bot.id, bot.name)
     db.delete(bot)
     db.commit()
     return _safe_redirect("/admin/bots")
@@ -777,13 +838,14 @@ async def destination_verify_poll(
             chat_id = str(msg["chat"]["id"])
             dest.telegram_chat_id = chat_id
             dest.enabled = True
+            _record_dest(db, user, "destination.verified", dest, audit.changed_fields(dest))
             db.commit()
             verification.remove(code)
 
             # Test message from the actual notification bot
             if dest.bot and dest.bot.telegram_bot_token:
                 return await _test_and_redirect(
-                    db, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}"
+                    db, user, dest, dest.bot.telegram_bot_token, f"/admin/projects/{dest.project_id}"
                 )
             return _safe_redirect(f"/admin/projects/{dest.project_id}?saved=1")
 

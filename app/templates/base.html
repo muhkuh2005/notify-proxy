@@ -14,6 +14,7 @@
       {% if user and user.is_admin %}
       <a href="/admin/settings" class="nav-link">Settings</a>
       <a href="/admin/users" class="nav-link">Users</a>
+      <a href="/admin/audit" class="nav-link">Audit</a>
       <a href="/admin/projects/new" class="btn-sm">+ Project</a>
       {% endif %}
       {% if user and user.provider != 'basic' %}

@@ -50,16 +50,21 @@ def db():
 
 @pytest.fixture(autouse=True)
 def clean(db):
+    """Empty tables before and after: other modules (e.g. tests/test_api.py) leave rows behind."""
+    def wipe():
+        db.rollback()
+        # Expire pending verification codes (they outlive their destination).
+        later = verification.now_utc() + timedelta(minutes=11)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(verification, "now_utc", lambda: later)
+            verification.get_by_dest(0)
+        for model in (Destination, Bot, Project, Setting, AuditLog, User):
+            db.query(model).delete()
+        db.commit()
+
+    wipe()
     yield
-    db.rollback()
-    # Expire pending verification codes (they outlive their destination).
-    later = verification.now_utc() + timedelta(minutes=11)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(verification, "now_utc", lambda: later)
-        verification.get_by_dest(0)
-    for model in (Destination, Bot, Project, Setting, AuditLog, User):
-        db.query(model).delete()
-    db.commit()
+    wipe()
 
 
 class Net:

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from app import auth
 from app.database import SessionLocal, get_db
 from app.main import app
-from app.models import Bot, Destination, DestinationType, Project, User
+from app.models import AuditLog, Bot, Destination, DestinationType, Project, User
 
 
 @pytest.fixture
@@ -132,6 +132,7 @@ def as_user(db):
         db.query(Bot).delete()
         db.query(Project).delete()
         db.query(User).delete()
+        db.query(AuditLog).delete()
         db.commit()
 
 
