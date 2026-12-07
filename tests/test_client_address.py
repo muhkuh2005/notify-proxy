@@ -4,10 +4,10 @@ import re
 from pathlib import Path
 
 import pytest
-from app.client_address import client_ip
 from starlette.requests import Request
 
 from app import client_address
+from app.client_address import client_ip
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGGER = "app.client_address"
