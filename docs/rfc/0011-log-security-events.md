@@ -59,7 +59,12 @@ separate fix, landed in commit 728be80). This RFC logs that refusal.
   payload.
 - A 429 is logged once per client and bucket per limited period, not per
   request.
-- No request produces more than one `app.security` line.
+- No request produces more than two `app.security` lines. Two happen only when a
+  login event and a refusal fall into the same request: in proxy mode a request
+  that creates or changes the user (`auth.login_success`) and is then refused
+  (`authz.denied` or `auth.login_denied`); with OAuth and proxy both enabled an
+  identity header from an untrusted peer (`auth.login_failure`) followed by a
+  refused session user. Every other request produces at most one.
 
 **Non-goals**
 - Re-enabling the access log, an access log with masked paths.
@@ -282,7 +287,7 @@ the `_limited_until` entry of that key goes too, so both dicts stay within
   The pruning in `app/ratelimit.py` drops entries `< now - WINDOW`, so a
   denial at `now == dq[0] + WINDOW` is still inside the period (strict
   comparison above). `log_event` is called after the lock is released.
-- **Flood bound.** At most one `app.security` line per request. The limits
+- **Flood bound.** At most two `app.security` lines per request (see Goals). The limits
   themselves (webhook and login buckets, failed Basic logins, the client key)
   are defined by RFC 0012; once a client is limited it gets 429 and, per
   period, one `ratelimit.exceeded` line instead of per-request lines. Lines
@@ -528,3 +533,4 @@ are RFC 0012's.
 | 2026-12-07 | Created |
 | 2026-12-07 | Owner decisions: add `authz.denied`; proxy success on record change only; blocked refusal in `require_admin` logged; client address and Basic limit moved to RFC 0012, implemented first; open questions closed |
 | 2026-12-07 | Implemented. Corrections from the implementation: `first_denial` takes the lock itself, plus `basic_first_denial` (3.5); the `MAX_KEYS` eviction drops `_limited_until` entries (3.3); the first 401 branch of `_check_basic` and the Basic 429 condition (3.2); `fresh_limiter`, fake clocks, the fake requests of four test files, the OAuth session for criteria 18–20 (3.4, 6, 7); raw U+2028 in criterion 15 written as text |
+| 2026-12-07 | Owner decision: the goal is at most two lines per request; both lines of the two edge cases are kept. |
