@@ -544,7 +544,7 @@ AUDIT_PAGE_SIZE = 50
 @router.get("/admin/audit", response_class=HTMLResponse)
 def audit_page(
     request: Request,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),  # le: OFFSET must fit SQLite's 64-bit integer
     db: Session = Depends(get_db),
     user: User = Depends(require_admin),
 ):

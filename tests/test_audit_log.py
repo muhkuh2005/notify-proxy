@@ -603,6 +603,7 @@ def test_audit_page_lists_newest_first_and_paginates(client, db, oauth):
     assert "project.t01" in page2.text and "project.t02" not in page2.text
     assert 'href="/admin/audit?page=1"' in page2.text and "?page=3" not in page2.text
     assert s.get("/admin/audit?page=0").status_code == 422
+    assert s.get("/admin/audit?page=99999999999999999999").status_code == 422  # not a SQLite overflow (500)
     assert "No entries." in s.get("/admin/audit?page=3").text
 
     assert 'href="/admin/audit"' in s.get("/admin").text
