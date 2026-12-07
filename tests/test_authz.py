@@ -62,7 +62,7 @@ def test_require_admin_denies_approved_non_admin(db, oauth_on):
     try:
         with pytest.raises(HTTPException) as e:
             auth.require_admin(_req({"uid": u.id}), db, None)
-        assert e.value.status_code == 403
+        assert (e.value.status_code, e.value.detail) == (403, "Admin only")
     finally:
         db.delete(u)
         db.commit()
@@ -76,6 +76,17 @@ def test_require_admin_allows_admin(db, oauth_on):
         db.delete(u)
         db.commit()
 
+
+
+def test_require_admin_refuses_blocked_admin(db, oauth_on):
+    u = _mk_user(db, role="admin", status="blocked", sub="bad1")
+    try:
+        with pytest.raises(HTTPException) as e:
+            auth.require_admin(_req({"uid": u.id}), db, None)
+        assert (e.value.status_code, e.value.detail) == (403, "Account blocked")
+    finally:
+        db.delete(u)
+        db.commit()
 
 def test_require_user_pending_redirects_to_pending(db, oauth_on):
     u = _mk_user(db, status="pending", sub="pe1")

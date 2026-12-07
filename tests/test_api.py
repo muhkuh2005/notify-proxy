@@ -1,5 +1,6 @@
 """Integration tests against the FastAPI app via TestClient."""
 import logging
+import os
 import sqlite3
 import time
 from contextlib import ExitStack
@@ -28,8 +29,10 @@ def test_health():
 def _sqlite_file_engine(path, *, with_schema=True):
     """An engine on a new SQLite file; with the app's ``projects`` table unless told otherwise."""
     conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")  # like the app's engine
     if with_schema:
         conn.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO projects VALUES (1)")
         conn.commit()
     conn.close()
     return create_engine(f"sqlite:///{path}")
@@ -56,6 +59,77 @@ def test_check_database_fails_on_a_file_without_schema(tmp_path):
     # The file was replaced by an empty one while the app runs.
     with pytest.raises(sqlite3.OperationalError):
         check_database(_sqlite_file_engine(tmp_path / "empty.db", with_schema=False))
+
+
+needs_permissions = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="file permissions do not restrict root (or this platform)",
+)
+
+
+@needs_permissions
+def test_check_database_fails_on_a_read_only_sqlite_file(tmp_path):
+    # SQLite silently falls back to a read-only open; reads keep working, and
+    # in WAL mode even BEGIN IMMEDIATE succeeds. Only a write fails.
+    path = tmp_path / "ro.db"
+    db_engine = _sqlite_file_engine(path)
+    path.chmod(0o444)
+    with pytest.raises(sqlite3.OperationalError) as excinfo:
+        check_database(db_engine)
+    assert excinfo.value.sqlite_errorname == "SQLITE_READONLY"
+
+
+@needs_permissions
+def test_health_reports_503_on_a_read_only_database(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "ro.db"
+    db_engine = _sqlite_file_engine(path)
+    path.chmod(0o444)
+    monkeypatch.setattr(main, "check_database", lambda: check_database(db_engine))
+    with caplog.at_level(logging.WARNING, logger="app.main"):
+        resp = client.get("/health")
+    assert resp.status_code == 503
+    assert "OperationalError SQLITE_READONLY" in caplog.text
+    assert str(tmp_path) not in caplog.text
+
+
+def test_check_database_passes_while_another_connection_holds_the_write_lock(tmp_path):
+    path = tmp_path / "busy.db"
+    db_engine = _sqlite_file_engine(path)
+    writer = sqlite3.connect(path, isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        check_database(db_engine)
+        assert time.monotonic() - started < 0.5
+    finally:
+        writer.close()
+
+
+def test_health_answers_200_fast_while_the_app_database_is_write_locked():
+    writer = sqlite3.connect(engine.url.database, isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        resp = client.get("/health")
+        elapsed = time.monotonic() - started
+    finally:
+        writer.close()
+    assert resp.status_code == 200
+    assert elapsed < 1  # the compose healthcheck gives up after 3 s
+
+
+def test_check_database_leaves_no_data_change_and_no_lock(tmp_path):
+    path = tmp_path / "trace.db"
+    db_engine = _sqlite_file_engine(path)
+    check_database(db_engine)
+    other = sqlite3.connect(path, timeout=0, isolation_level=None)
+    try:
+        assert other.execute("SELECT id FROM projects").fetchall() == [(1,)]
+        other.execute("BEGIN IMMEDIATE")  # raises SQLITE_BUSY if the probe kept the lock
+        other.execute("INSERT INTO projects VALUES (2)")
+        other.execute("COMMIT")
+    finally:
+        other.close()
 
 
 def test_check_database_queries_the_given_in_memory_engine():

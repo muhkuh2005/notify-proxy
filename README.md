@@ -213,7 +213,7 @@ the public URL. A `Referrer-Policy: no-referrer` header makes browsers send
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/health` | Health check: queries the `projects` table (a SQLite file over its own connection); `200 {"status":"ok"}`, or `503 {"status":"error"}` when the query fails (error class in the server log) |
+| `GET` | `/health` | Health check: queries the `projects` table and, for a SQLite file (over its own connection), takes the write lock and rolls back without changing data; `200 {"status":"ok"}`, also while another writer holds the lock, or `503 {"status":"error"}` when the database cannot be opened, read or written, e.g. a read-only file (error class and SQLite error name in the server log) |
 | `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
 | `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
 | `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth/proxy login when enabled) |

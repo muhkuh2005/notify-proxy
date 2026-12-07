@@ -136,6 +136,15 @@ def test_blocked_proxy_user_gets_403(db, proxy_on):
     assert ei.value.status_code == 403
 
 
+
+def test_v5_0_0_8_2_1_blocked_proxy_admin_is_refused_on_admin_routes(db, proxy_on):
+    db.add(User(provider="proxy", provider_sub="ak-uid-1", role="admin", status="blocked"))
+    db.add(User(provider="github", provider_sub="1", role="admin", status="approved"))
+    db.commit()
+    with pytest.raises(HTTPException) as ei:
+        auth.require_admin(_req(), db, None)
+    assert (ei.value.status_code, ei.value.detail) == (403, "Account blocked")
+
 def test_v5_0_0_6_8_1_proxy_identity_cannot_take_over_oauth_user(db, proxy_on):
     # Same subject string at another IdP is a different account.
     db.add(User(provider="github", provider_sub="ak-uid-1", role="admin", status="approved"))
