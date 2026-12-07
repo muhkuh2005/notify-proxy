@@ -24,7 +24,8 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 # httpx logs every request URL at INFO; Telegram/Slack/Discord URLs embed secrets.
-for name in ("httpx", "httpcore"):
+# authlib logs the PKCE code verifier at DEBUG during the OIDC login redirect.
+for name in ("httpx", "httpcore", "authlib"):
     logging.getLogger(name).setLevel(logging.WARNING)
 
 # Refuse to boot with an unsafe or incomplete auth configuration.
