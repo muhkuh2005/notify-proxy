@@ -2,6 +2,15 @@ services:
   app:
     image: ${NOTIFY_PROXY_IMAGE:-ghcr.io/your-org/notify-proxy:main}
     pull_policy: always
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
     expose:
       - "8000"
     volumes:

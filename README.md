@@ -40,6 +40,10 @@ The SBOM is also attached to each workflow run as an artifact.
 
 `docker-compose.yaml` is the production deployment for Coolify: it pulls a prebuilt image (`NOTIFY_PROXY_IMAGE`), joins the external `coolify` network and publishes no host port. It does not work on a plain Docker host without changes.
 
+The container runs hardened: as the unprivileged user `10001:10001`, with a read-only root filesystem (only `/data` and a `/tmp` tmpfs are writable), all capabilities dropped, `no-new-privileges` and a 256 MiB memory limit. uvicorn runs without an access log, because it would record the webhook token from the URL path.
+
+> **Upgrading an existing deployment:** images before this change ran as root, so the files in the `data` volume belong to root. Hand them to the new user once before the first start, e.g. `docker run --rm -v <volume>:/data alpine chown -R 10001:10001 /data`.
+
 > The app **refuses to boot** if `ADMIN_PASSWORD` is unset or still `changeme`. Set a strong one.
 
 ## Configuration
