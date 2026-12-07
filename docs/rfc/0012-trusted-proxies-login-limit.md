@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | `draft` |
+| Status | `implemented` |
 | Author | muhkuh2005 |
 | Created | 2026-12-07 |
 | Updated | 2026-12-07 |
@@ -129,14 +129,16 @@ flowchart LR
 |---|---|
 | unset or empty | default: `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` |
 | comma list of addresses/networks | only these peers' `X-Forwarded-For` counts, e.g. `10.0.1.0/24` |
-| `none` | no peer is trusted; `X-Forwarded-For` is never read |
+| `none` | no peer is trusted; `X-Forwarded-For` is never read (case and surrounding blanks ignored) |
 
 Empty counts as unset because `docker-compose.yaml` passes every setting as
 `${NAME:-}`. An invalid entry refuses boot in `Settings.validate`
 (`TRUSTED_PROXIES: invalid address or network '...'`), like
 `PROXY_AUTH_TRUSTED_PROXIES` today; `parse_trusted_proxies(raw, name)` gets
 the variable name as a parameter for that message. New cached property
-`Settings.trusted_proxy_networks -> tuple[IPNetwork, ...]` (empty for `none`).
+`Settings.trusted_proxy_networks -> tuple[IPNetwork, ...]` (empty for `none`,
+and for a value with no entries such as `" , "`; raises the `ValueError` itself,
+which `validate` triggers at boot).
 
 Why a separate setting and not `PROXY_AUTH_TRUSTED_PROXIES`: that list grants
 the right to assert any user identity, admin included; this one only decides
@@ -183,12 +185,13 @@ Algorithm, exactly:
    address only), return the peer.
 4. `entries = [e.strip() for v in request.headers.getlist("x-forwarded-for") for e in v.split(",")]`
    (all header lines, in order; RFC 9110 5.3).
-5. Walk `entries` from right to left. Each entry must parse as an IP address
-   (normalised as in 1; no ports, no brackets, no empty entries). If one does
-   not: warn once per process (`"X-Forwarded-For from a trusted proxy holds an
+5. Every entry must parse as an IP address (normalised as in 1; no ports, no
+   brackets, no empty entries), including entries left of the result; this is
+   checked before the walk. If one does not: warn once per process (`"X-Forwarded-For from a trusted proxy holds an
    entry that is not an IP address; using the proxy address"`, no header value)
-   and return the peer. The first entry that is not in a trusted network is
-   the result. If every entry is trusted, the result is the left-most entry.
+   and return the peer. Then walk `entries` from right to left: the first
+   entry that is not in a trusted network is the result. If every entry is
+   trusted, the result is the left-most entry.
 6. Return `str(address)`.
 
 **`app/ratelimit.py`** (changed)
@@ -263,14 +266,19 @@ switches it off together with the middleware.
 the scheme. Nothing depends on that scheme: OAuth redirect URIs and the
 session cookie's `https_only` come from `BASE_URL`, which OAuth mode
 requires, and in Docker the rewrite never applied (peer is not localhost).
+The one reader of the request scheme, the webhook URLs the Projects page
+shows, therefore keeps showing `http://` behind the Coolify proxy, as
+`docs/deployment.md` (step 6) already says; its wording now names the flag.
 
 ### 3.3 Data model and storage
 
 In memory, per process, lost on restart, as before. Keys: `login:<k>`,
 `webhook:<k>`, `basic:<k>`, `k = rate_key(client_ip)`. Worst case
-`MAX_KEYS` deques of at most `max(limits)` floats each: with defaults about
-10 000 × 120 × 8 bytes ≈ 10 MB plus overhead, inside the container's
-`mem_limit: 256m`. RFC 0011's `_limited_until` follows the same keys and is
+`MAX_KEYS` deques of at most `max(limits)` floats each. Measured in the image
+(Python 3.15, 10 000 keys × 120 entries through `_allow`): about 55 MiB RSS on
+top of the idle app (about 50 MiB), so about 110 MiB in total, inside the
+container's `mem_limit: 256m`. Each entry is a float object (24 bytes) plus its
+deque slot, not 8 bytes. RFC 0011's `_limited_until` follows the same keys and is
 swept with them.
 
 ### 3.4 Affected code
@@ -284,9 +292,13 @@ swept with them.
 | `Dockerfile`, `Makefile` | `--no-proxy-headers` |
 | `docker-compose.yaml` | `TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}` (`tests/test_compose_env.py` requires every setting) |
 | `.env.example`, `README.md` | `TRUSTED_PROXIES` row and example; replace the `FORWARDED_ALLOW_IPS` bullet; new "Rate limiting" section (6.1.1): buckets, keys, Basic limit, lockout scope, settings |
-| `tests/test_client_address.py` | new: AC 1–9 |
+| `docs/deployment.md` | step 6: the `http://` webhook URL is now explained by `--no-proxy-headers` |
+| `tests/test_client_address.py` | new: AC 1–7, 9 |
+| `tests/test_config.py` | AC 8 (`test_trusted_proxies_setting_parsing`), default and parse rows |
+| `tests/test_proxy_auth.py` | `parse_trusted_proxies` calls pass the variable name |
+| `tests/conftest.py` | fixture `fresh_limiter`: empty `_hits`, `_next_sweep = 0.0` |
 | `tests/test_ratelimit.py` | AC 10–13; existing tests use `TestClient(..., client=("10.0.0.2", 50000))` so their `X-Forwarded-For` still counts; `test_client_ip_prefers_forwarded_for` moves to `test_client_address.py` |
-| `tests/test_auth.py` (or new `tests/test_basic_limit.py`) | AC 14–18 |
+| `tests/test_basic_limit.py` (new) | AC 14–17 |
 
 ### 3.5 Constraints and invariants
 
@@ -376,8 +388,9 @@ repeated `X-Forwarded-For` lines are real. Settings via `override_settings`.
 4. **Given** a trusted peer, **when** the header is `client-abc`,
    `203.0.113.7:443`, `[2001:db8::1]`, `203.0.113.7,,10.0.0.1` or
    `203.0.113.7\x1b[31m`, **then** `client_ip` is the peer, and one WARNING
-   without the header value; an empty header gives the peer without a warning
-   → `test_v5_0_0_2_2_1_malformed_header_falls_back_to_peer` (parametrised)
+   without the header value → `test_v5_0_0_2_2_1_malformed_header_falls_back_to_peer`
+   (parametrised); an empty header gives the peer without a warning
+   → `test_v5_0_0_2_2_1_empty_header_gives_the_peer_without_a_warning`
 5. **Given** `TRUSTED_PROXIES=10.0.0.0/8`, peer `10.0.0.3`, **when**
    `X-Forwarded-For: 203.0.113.7, 10.0.0.2` (two proxies) or the same as two
    header lines, **then** `203.0.113.7` → `test_multiple_proxies_and_header_lines`
@@ -429,16 +442,19 @@ repeated `X-Forwarded-For` lines are real. Settings via `override_settings`.
 
 Checklist for the PR that implements this RFC:
 
-- [ ] Acceptance criteria above are covered by tests
-- [ ] README "Rate limiting" section and `TRUSTED_PROXIES` row written
+- [x] Acceptance criteria above are covered by tests
+- [x] README "Rate limiting" section and `TRUSTED_PROXIES` row written
 
 ## 7. Test plan
 
-Unit tests for `client_address` and `ratelimit` (patched
-`app.ratelimit.time.monotonic`, `_hits` and `_next_sweep` reset per test),
-in-process HTTP tests for the Basic limit through `TestClient(app.main.app,
-client=(...))` with `override_settings(ratelimit_enabled=True, ...)` (the
-conftest default is off; `_check_basic` reads it per request). `make lint`,
+Unit tests for `client_address` and `ratelimit` (`_allow` gets `now`
+explicitly; `_hits` and `_next_sweep` reset per test by the `fresh_limiter`
+fixture), in-process HTTP tests for the Basic limit through
+`TestClient(app.main.app, client=(...))` with
+`override_settings(ratelimit_enabled=True, ...)` (the conftest default is off;
+`_check_basic` reads it per request). The Basic tests move the clock by
+replacing `app.auth.time` with a stub: patching `time.monotonic` itself would
+also move the clock of the event loop `TestClient` runs in. `make lint`,
 `make test` (99 % coverage gate), and `make smoke` because the `Dockerfile`
 changes. Not tested: real Traefik; concurrency of the lock (reviewed).
 
@@ -516,3 +532,4 @@ None. Decided by the owner on 2026-12-07 (each as proposed in this RFC):
 |---|---|
 | 2026-12-07 | Created (local branch only) |
 | 2026-12-07 | Owner decisions on the three open questions recorded (9); rollout order (8) |
+| 2026-12-07 | Accepted by the owner and implemented on the same branch. Corrections from the implementation: header validation happens before the walk (3.2 step 5); `none` case-insensitive, an entry-less list trusts nobody (3.2); the scheme note names the webhook URLs (3.2); memory bound measured, about 55 MiB instead of 10 MB (3.3); affected tests and `docs/deployment.md` (3.4); clock patching (7) |
