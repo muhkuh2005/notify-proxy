@@ -1,19 +1,22 @@
 name: Dependabot auto-merge
 
-# Enables GitHub auto-merge on minor and patch Dependabot PRs. GitHub then
-# merges the PR once every required status check on main has passed; this
-# workflow never merges by itself. Prerequisites (repository settings):
+# Enables GitHub auto-merge on Dependabot's minor and patch updates of the
+# Python packages. GitHub then merges the PR once every required status check
+# on main has passed; this workflow never waits for checks itself.
+# Prerequisites (repository settings):
 #   - "Allow auto-merge" is on.
-#   - main is protected and requires the CI and CodeQL checks. Without
-#     required checks, auto-merge would merge the PR immediately.
-# Major updates and Docker base-image updates stay manual: CI does not build
-# the image, so a broken base image would only surface in the deploy.
-#
-# A merge made with GITHUB_TOKEN starts no push workflows, so Build & Deploy
-# would not run. Store a PAT or GitHub App token with contents and
-# pull-requests write access as the Dependabot secret AUTOMERGE_TOKEN to make
-# auto-merged updates deploy. Without it, the workflow falls back to
-# GITHUB_TOKEN and the update ships with the next other push to main.
+#   - main is protected and requires the test, Docker smoke test and CodeQL
+#     checks. Without required checks, auto-merge merges the PR at once.
+#   - The Dependabot secret AUTOMERGE_TOKEN holds a token with contents and
+#     pull-requests write access. A merge made with GITHUB_TOKEN starts no push
+#     workflows, so neither CI on main nor Build & Deploy would run and the
+#     update would ship unnoticed with the next other push. Without the secret
+#     the PR is therefore left for a manual merge.
+# Left manual on purpose:
+#   - major updates;
+#   - the Docker base image: a new Python minor must come with the CI matrix;
+#   - GitHub Actions: the actions of the deploy workflow run in no PR check,
+#     and a PR that changes workflow files needs a token with workflow access.
 
 on:
   pull_request:
@@ -24,14 +27,17 @@ permissions: {}
 jobs:
   auto-merge:
     name: Enable auto-merge
+    # github.actor is whoever caused this run: only Dependabot's own pushes count.
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
       github.repository == 'muhkuh2005/notify-proxy'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write # merge the PR
-      pull-requests: write # enable auto-merge
+      pull-requests: read # fetch-metadata reads the PR's commits
+    env:
+      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
@@ -39,12 +45,42 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Enable auto-merge for minor and patch updates
+      - name: Explain why the PR stays manual
+        if: env.AUTOMERGE_TOKEN == ''
+        run: echo "::notice::AUTOMERGE_TOKEN is not set, so this PR is left for a manual merge."
+
+      - name: Enable auto-merge for minor and patch updates of Python packages
         if: >-
-          steps.metadata.outputs.package-ecosystem != 'docker' &&
+          env.AUTOMERGE_TOKEN != '' &&
+          steps.metadata.outputs.package-ecosystem == 'pip' &&
           (steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
            steps.metadata.outputs.update-type == 'version-update:semver-patch')
         env:
-          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: gh pr merge --auto --squash "$PR_URL"
+
+  disable:
+    name: Disable auto-merge after a push by someone else
+    # Commits pushed to a Dependabot branch by a person were not written by
+    # Dependabot and must not merge unseen. This also covers the "Update
+    # branch" button; ask Dependabot instead with "@dependabot rebase".
+    if: >-
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' &&
+      github.repository == 'muhkuh2005/notify-proxy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # GitHub asks for write access to change a PR's auto-merge
+      pull-requests: write
+    steps:
+      - name: Disable auto-merge if it is enabled
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          if [ -n "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest // empty')" ]; then
+            gh pr merge --disable-auto "$PR_URL"
+          fi
