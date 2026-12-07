@@ -249,7 +249,7 @@ the `_limited_until` entry of that key goes too, so both dicts stay within
 | `app/routes/webhook.py` | log calls before both `HTTPException(status_code=404, detail="unknown token")` |
 | `tests/test_security_log.py` | new: the acceptance tests in 6 |
 | `tests/conftest.py` | `fresh_limiter` also empties `_limited_until` |
-| `tests/test_oauth_flow.py`, `tests/test_proxy_auth.py`, `tests/test_authz.py` | fake requests gain `client`, `headers`, `scope` (7) |
+| `tests/test_oauth_flow.py`, `tests/test_proxy_auth.py`, `tests/test_authz.py`, `tests/test_auth_accounts.py` | fake requests gain `client`, `headers`, `scope` (7) |
 
 ### 3.5 Constraints and invariants
 
@@ -484,8 +484,8 @@ providers are faked the way `tests/test_oauth_flow.py` does
 `tests/test_proxy_auth.py` does (`proxy_on`, `_req`); route-level authorization
 the way `tests/test_authz.py` does. Tests that import `_for_log` use the moved
 name. The fake requests `_fake_request()` in `tests/test_oauth_flow.py`,
-`_req()` in `tests/test_proxy_auth.py` and `_req()` in `tests/test_authz.py`
-gain the attributes `log_event` reads
+`_req()` in `tests/test_proxy_auth.py`, `_req()` in `tests/test_authz.py` and
+`_req()` in `tests/test_auth_accounts.py` gain the attributes `log_event` reads
 (`headers={}` / `client=None` where missing, `scope={}`); production code does
 not guard against fakes. Existing tests that expect `HTTPException` with 403
 keep passing (`AccessDenied` is a subclass). Run `make lint` and `make test`
