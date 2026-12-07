@@ -75,6 +75,9 @@ services:
       - default
       - coolify
     restart: unless-stopped
+    # A webhook's sends run after the response; with retries one takes up to ~33 s.
+    # The default 10 s would kill them on every redeploy.
+    stop_grace_period: 40s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s

@@ -377,9 +377,11 @@ def test_webhook_response_hides_exception_details_of_raising_destination(db, mon
     resp = _post_coolify({"application_uuid": "UUID-RAISE", "status": "finished"})
 
     assert resp.status_code == 200
+    # The healthy destinations still get their message (sent by the background
+    # task before TestClient returns); the per-destination "internal" entry is
+    # covered by test_dispatch_reports_and_logs_destination_whose_send_raised.
     assert len(sent) == 2
-    assert {"dest_id": broken.id, "type": "telegram", "ok": False,
-            "error": "internal"} in resp.json()["results"]
+    assert resp.json() == {"routed": True, "project": "cf-raise", "queued": True}
     assert "SECRET" not in resp.text and "factory bug" not in resp.text
 
 

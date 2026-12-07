@@ -258,9 +258,11 @@ your proxy, add the proxy to `TRUSTED_PROXIES`.
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/health` | Health check: queries the `projects` table and, for a SQLite file (over its own connection), takes the write lock and rolls back without changing data; `200 {"status":"ok"}`, also while another writer holds the lock, or `503 {"status":"error"}` when the database cannot be opened, read or written, e.g. a read-only file (error class and SQLite error name in the server log) |
-| `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN` |
-| `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page) |
+| `POST` | `/webhook/coolify/{token}` | Central Coolify router; `token` must equal `COOLIFY_INCOMING_TOKEN`, otherwise `404`. Answers as soon as the project is resolved and sends the notifications in the background: `200 {"routed": true, "project": "<name>", "queued": true}`; `200 {"routed": false, "reason": "..."}` for an empty Coolify ping or when no project matches and no default is set |
+| `POST` | `/webhook/{token}` | Per-project direct webhook (token shown in the project's admin page); unknown token `404`. Sends the notifications in the background and answers `200 {"project": "<name>", "queued": true}` |
 | `GET` | `/admin` | Admin UI (HTTP Basic Auth, or OAuth/proxy login when enabled) |
+
+`"queued": true` means accepted, not delivered. The webhook response carries no per-destination results; failed or dropped sends are logged on the server. Notifications still queued when the process stops are lost.
 
 ### Wiring up Coolify
 
