@@ -609,19 +609,25 @@ async def receive_coolify_webhook(token: str, request: Request, background_tasks
 
     payload = await _read_json_object(request)
 
-    app_uuid = payload.get("application_uuid", "")
-    app_name = payload.get("application_name", payload.get("name", ""))
-    server_uuid = payload.get("server_uuid", "")
+    def text(*keys: str) -> str:
+        """The first of `keys` that holds a string; anything else would fail as a query parameter."""
+        return next((payload[k] for k in keys if isinstance(payload.get(k), str)), "")
+
+    app_uuid = text("application_uuid")
+    app_name = text("application_name", "name")
+    server_uuid = text("server_uuid")
+    # Payload values are the sender's: cut and repr them so they cannot forge log lines (v5.0.0-16.4.1).
+    log_uuid, log_name, log_server = (security_log.for_log(v) for v in (app_uuid, app_name, server_uuid))
 
     # Coolify sends periodic empty pings (server_uuid only, no type/status/app fields).
     # These carry no event data and would always route to default or get dropped — skip silently.
     if (not app_uuid and not app_name and not payload.get("type")
             and not payload.get("status") and not payload.get("event")
             and payload.get("success") is None):
-        logger.debug("coolify ping server_uuid=%s — empty payload, ignored", server_uuid)
+        logger.debug("coolify ping server_uuid=%r — empty payload, ignored", log_server)
         return {"routed": False, "reason": "empty ping"}
 
-    logger.info("coolify webhook app_uuid=%s app_name=%s server_uuid=%s", app_uuid, app_name, server_uuid)
+    logger.info("coolify webhook app_uuid=%r app_name=%r server_uuid=%r", log_uuid, log_name, log_server)
 
     # Route by application UUID first
     project = None
@@ -637,9 +643,10 @@ async def receive_coolify_webhook(token: str, request: Request, background_tasks
     if not project:
         project = db.query(Project).filter(Project.is_default == True).first()  # noqa: E712
         if project:
-            logger.info("coolify webhook: no match for uuid=%s name=%s — using default project %s", app_uuid, app_name, project.name)
+            logger.info("coolify webhook: no match for uuid=%r name=%r — using default project %s",
+                        log_uuid, log_name, project.name)
         else:
-            logger.warning("coolify webhook: no project for uuid=%s name=%s, no default set — dropped", app_uuid, app_name)
+            logger.warning("coolify webhook: no project for uuid=%r name=%r, no default set — dropped", log_uuid, log_name)
             return {"routed": False, "reason": "no matching project and no default configured"}
 
     background_tasks.add_task(_dispatch_in_background, project.id, payload)

@@ -265,3 +265,20 @@ def test_background_dispatch_logs_unexpected_errors(db, monkeypatch, caplog):
 
     assert f"background dispatch failed for project {p.id}" in caplog.text
     assert "kaputt" in caplog.text
+
+
+@pytest.mark.parametrize("payload", [
+    {"application_uuid": "u\nFORGED line", "application_name": "n\r\nFORGED " + "x" * 500, "status": "failed"},
+    {"server_uuid": "s\nFORGED line"},  # empty ping
+    {"application_uuid": {"nested": "\n"}, "status": "failed"},
+], ids=["event", "ping", "non-string"])
+def test_v5_0_0_16_4_1_coolify_payload_values_cannot_forge_log_lines(payload, caplog):
+    with caplog.at_level(logging.DEBUG, logger="app.routes.webhook"):
+        r = TestClient(app).post(f"/webhook/coolify/{INCOMING}", json=payload)
+
+    assert r.status_code == 200
+    messages = [rec.getMessage() for rec in caplog.records if rec.name == "app.routes.webhook"]
+    assert any("coolify" in m for m in messages)
+    for message in messages:
+        assert "\n" not in message and "\r" not in message
+        assert len(message) < 800
