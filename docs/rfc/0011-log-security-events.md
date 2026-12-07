@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | `draft` |
+| Status | `implemented` |
 | Author | muhkuh2005 |
 | Created | 2026-12-07 |
 | Updated | 2026-12-07 |
@@ -473,8 +473,8 @@ OAuth is switched on with `override_settings(oauth_enabled_providers=("github",)
 
 Checklist for the PR that implements this RFC:
 
-- [ ] Acceptance criteria above are covered by tests
-- [ ] RFC 0012 is merged first
+- [x] Acceptance criteria above are covered by tests
+- [x] RFC 0012 is merged first
 
 ## 7. Test plan
 
@@ -527,3 +527,4 @@ are RFC 0012's.
 |---|---|
 | 2026-12-07 | Created |
 | 2026-12-07 | Owner decisions: add `authz.denied`; proxy success on record change only; blocked refusal in `require_admin` logged; client address and Basic limit moved to RFC 0012, implemented first; open questions closed |
+| 2026-12-07 | Implemented. Corrections from the implementation: `first_denial` takes the lock itself, plus `basic_first_denial` (3.5); the `MAX_KEYS` eviction drops `_limited_until` entries (3.3); the first 401 branch of `_check_basic` and the Basic 429 condition (3.2); `fresh_limiter`, fake clocks, the fake requests of four test files, the OAuth session for criteria 18–20 (3.4, 6, 7); raw U+2028 in criterion 15 written as text |
