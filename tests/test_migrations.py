@@ -409,3 +409,61 @@ def test_app_start_migrates_through_the_wal_engine(tmp_path):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "wal"
     assert _version(db_file) == [HEAD]
+
+
+# ── 0003: generic audit targets (RFC 0013) ──────────────────────────────────
+_REV_0002 = "0002_project_coolify_unique"
+_OLD_AUDIT_COLUMNS = ["id", "created_at", "actor", "action", "project_id", "project_name"]
+
+
+def _audit_columns(engine) -> list[str]:
+    return [column["name"] for column in inspect(engine).get_columns("audit_log")]
+
+
+def test_0003_moves_old_audit_rows_to_project_targets(engine, db_file):
+    """RFC 0013 AC 17."""
+    with locked_connection(engine) as conn:
+        command.upgrade(alembic_config(conn), _REV_0002)
+    with _sqlite(db_file) as conn:
+        conn.execute("INSERT INTO audit_log (id, created_at, actor, action, project_id, project_name)"
+                     " VALUES (1, '2026-01-01 10:00:00', 'admin', 'project.token_regenerated', 1, 'p')")
+        conn.execute("INSERT INTO audit_log (id, created_at, actor, action, project_id, project_name)"
+                     " VALUES (2, '2026-01-02 10:00:00', 'bob', 'project.token_regenerated', NULL, NULL)")
+
+    upgrade_to_head(engine)
+
+    assert _version(db_file) == [HEAD]
+    _assert_model_columns(engine)
+    assert "project_id" not in _audit_columns(engine) and "project_name" not in _audit_columns(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT id, created_at, actor, actor_id, action, target_type, target_id, target_name, detail"
+            " FROM audit_log ORDER BY id")).all()
+    assert [tuple(r) for r in rows] == [
+        (1, "2026-01-01 10:00:00", "admin", None, "project.token_regenerated", "project", 1, "p", None),
+        (2, "2026-01-02 10:00:00", "bob", None, "project.token_regenerated", "project", None, None, None),
+    ]
+
+
+def test_0003_downgrade_restores_the_old_shape(engine, db_file):
+    """RFC 0013 AC 18."""
+    upgrade_to_head(engine)
+    with _sqlite(db_file) as conn:
+        conn.execute("INSERT INTO audit_log (id, created_at, actor, actor_id, action, target_type, target_id,"
+                     " target_name, detail) VALUES (1, '2026-01-01', 'alice', 3, 'project.updated', 'project',"
+                     " 7, 'p', 'filter_mode')")
+        conn.execute("INSERT INTO audit_log (id, created_at, actor, actor_id, action, target_type, target_id,"
+                     " target_name, detail) VALUES (2, '2026-01-02', 'system', NULL, 'bot.deleted', 'bot',"
+                     " 9, 'b', NULL)")
+
+    with locked_connection(engine) as conn:
+        command.downgrade(alembic_config(conn), _REV_0002)
+
+    assert _version(db_file) == [_REV_0002]
+    assert _audit_columns(engine) == _OLD_AUDIT_COLUMNS
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT * FROM audit_log ORDER BY id")).all()
+    assert [tuple(r) for r in rows] == [
+        (1, "2026-01-01", "alice", "project.updated", 7, "p"),
+        (2, "2026-01-02", "system", "bot.deleted", None, None),
+    ]
