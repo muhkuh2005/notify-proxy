@@ -462,6 +462,8 @@ def require_admin(
     u = _session_user(request, db)
     if u is None:
         raise _redirect("/login")
+    if u.status == "blocked":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account blocked")
     if not u.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
     return u
