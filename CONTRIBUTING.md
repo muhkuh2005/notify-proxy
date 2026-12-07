@@ -104,6 +104,38 @@ data, and undoing it would drop every table.
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit
   messages (e.g. `fix(webhook): ...`, `feat(admin): ...`).
 
+## Dependency updates
+
+Dependabot opens weekly PRs for pip, GitHub Actions and the Docker base image,
+and security updates as they appear. The
+[`Dependabot auto-merge`](.github/workflows/dependabot-auto-merge.yml) workflow
+enables auto-merge on minor and patch updates of the Python packages; GitHub
+merges them once the required checks pass, and the merge deploys like any other.
+
+These stay manual:
+
+- major updates (they get their own PR, outside the `python-deps` group);
+- the Docker base image, because a new Python minor must come together with the
+  CI matrix;
+- GitHub Actions, because the actions of the deploy workflow run in no PR check.
+
+Auto-merge is switched off again when someone other than Dependabot pushes to
+the PR's branch, including the "Update branch" button. To bring a Dependabot PR
+up to date, comment `@dependabot rebase` instead.
+
+Auto-merge needs three things, all set by an admin:
+
+- **Settings → General → Allow auto-merge** is on.
+- Branch protection on `main` requires the status checks `Tests (py3.12)`,
+  `Tests (py3.14)`, `Docker image smoke test` and `Analyze (Python)`. Without
+  required checks, auto-merge merges a PR as soon as it is enabled.
+- The **Dependabot** secret `AUTOMERGE_TOKEN` (Settings → Secrets and variables
+  → Dependabot) holds a fine-grained personal access token for this repository
+  with read and write access to "Contents" and "Pull requests". A merge made
+  with the default `GITHUB_TOKEN` starts no `push` workflows, so neither CI on
+  `main` nor Build & Deploy would run for it. Without the secret the workflow
+  leaves the PR for a manual merge; with an expired token its job fails.
+
 ## Reporting bugs / requesting features
 
 Use the issue templates. For security issues, see [SECURITY.md](SECURITY.md) —
