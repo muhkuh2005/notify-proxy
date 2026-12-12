@@ -156,11 +156,16 @@ class Settings:
         return tuple(parse_trusted_proxies(raw or DEFAULT_TRUSTED_PROXIES, "TRUSTED_PROXIES"))
 
     def validate(self, available_providers: Sequence[str]) -> None:
-        """Refuse to boot with an unsafe or incomplete auth configuration.
+        """Refuse to boot with unsafe or incomplete configuration.
 
         `available_providers` are the enabled OAuth providers that have
         credentials (see `auth.available_providers`).
         """
+        if self.ratelimit_login_per_min < 1:
+            raise RuntimeError("RATELIMIT_LOGIN_PER_MIN must be at least 1.")
+        if self.ratelimit_webhook_per_min < 1:
+            raise RuntimeError("RATELIMIT_WEBHOOK_PER_MIN must be at least 1.")
+
         self.trusted_proxy_networks  # noqa: B018  (raises ValueError on an invalid TRUSTED_PROXIES)
         if self.oauth_enabled:
             # OAuth mode: a signed session cookie is mandatory; Basic password is not used.
