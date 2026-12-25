@@ -167,6 +167,22 @@ def test_basic_mode_with_a_password_is_valid():
     Settings.from_env({"ADMIN_PASSWORD": "a-strong-one"}).validate([])
 
 
+@pytest.mark.parametrize("var", ["RATELIMIT_LOGIN_PER_MIN", "RATELIMIT_WEBHOOK_PER_MIN"])
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_rate_limit_limits_must_be_positive(var, value):
+    s = Settings.from_env({"ADMIN_PASSWORD": "pw", "RATELIMIT_ENABLED": "false", var: value})
+    with pytest.raises(RuntimeError, match=f"{var} must be at least 1"):
+        s.validate([])
+
+
+def test_rate_limit_limit_of_one_is_valid():
+    Settings.from_env({
+        "ADMIN_PASSWORD": "pw",
+        "RATELIMIT_LOGIN_PER_MIN": "1",
+        "RATELIMIT_WEBHOOK_PER_MIN": "1",
+    }).validate([])
+
+
 @pytest.mark.parametrize("password", ["", "changeme"])
 def test_basic_mode_refuses_unset_or_default_password(password):
     with pytest.raises(RuntimeError, match="ADMIN_PASSWORD is unset or still 'changeme'"):
